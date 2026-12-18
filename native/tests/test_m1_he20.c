@@ -1,5 +1,6 @@
 /* Offline regression: run the production serializers with this same binary
  * standing in for read-only iw. No agent main, network or AP are started. */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <sys/socket.h>
 static ssize_t fixture_sendto(int fd, const void *buf, size_t len, int flags,
