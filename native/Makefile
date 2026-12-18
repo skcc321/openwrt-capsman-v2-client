@@ -127,6 +127,17 @@ datachan-test: tests/test_datachan.c src/datachan.inc src/datapath.inc
 	    -lmbedcrypto
 	$(W53_TEST_DIR)/test_datachan
 
+# Offline HE20 test uses the complete production translation unit on HOSTCC.
+HOST_MBEDTLS_INC ?= /usr/include
+HOST_MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
+.PHONY: m1-he20-test
+m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_m1_he20 \
+	    tests/test_m1_he20.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	$(W53_TEST_DIR)/test_m1_he20
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)

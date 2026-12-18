@@ -51,6 +51,102 @@ static void cap_reset_session(void)
     vapid_gc();                  /* keep MAC->vapid while the netdev lives */
 }
 
+/* START-time re-check of one channel: same inventory/iw/regulatory sources
+ * as discovery, evaluated for the phy the START addresses. */
+static int he20_start_allowed(int port, uint32_t freq)
+{
+    struct phy_bands pb;
+    read_phy_bands(port >> 8, &pb);
+    unsigned m = he20_discovery_mask(port >> 8, &pb);
+    for (unsigned i = 0; i < HE20_COUNT; i++)
+        if (freq == HE20_FREQ(i)) return (m >> i) & 1;
+    return 0;
+}
+
+/* M2: only one exact 5 GHz AX START is accepted: single 20 MHz row on a
+ * channel the current PHY+regulatory check still allows (5180-5240). Every
+ * other 5 GHz AX START stays refused so it cannot become a VHT BSS or be
+ * acknowledged as success. 0x04 also denotes 6 GHz HE and must remain
+ * available there. Inspect every channel record, not just the first, and
+ * fail closed on truncated channel TLVs even before a band is known. */
+static int cap_start_blocks_ax5(const uint8_t *body, size_t len, int port)
+{
+    int rows = 0;
+    for (size_t p = 0; len - p >= 4;) {   /* total 0x0a rows first */
+        uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
+        p += 4;
+        if (cl > len - p) break;
+        if (id == 0x0a) rows++;
+        p += cl;
+    }
+    for (size_t p = 0; len - p >= 4;) {
+        uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
+        p += 4;
+        if (cl > len - p) return id == 0x0a;
+        size_t end = p + cl;
+        if (id == 0x0a) {
+            int ax = 0, freqs = 0, six = 0, widths = 0, w20 = 0;
+            uint32_t f5 = 0;
+            for (size_t q = p; q < end;) {
+                if (end - q < 4) return 1;
+                uint16_t t = rd16(body + q), l = rd16(body + q + 2);
+                q += 4;
+                if (l > end - q) return 1;
+                if (t == 0x10) {
+                    if (!l) return 1; /* cannot distinguish bands */
+                    if (body[q] == 0x04) ax = 1;
+                }
+                if (t == 0x0b) {
+                    freqs++;
+                    if (l == 4) {
+                        uint32_t f = rd32(body + q);
+                        six = f >= 5925 && f <= 7125;
+                        f5 = f;
+                    }
+                }
+                if (t == 0x0c) {
+                    widths++;
+                    w20 = l == 1 && body[q] == 1;
+                }
+                q += l;
+            }
+            if (ax && (freqs != 1 || !six) &&
+                !(rows == 1 && freqs == 1 && widths == 1 && w20 && he20_start_allowed(port, f5)))
+                return 1;
+        }
+        p = end;
+    }
+    return 0;
+}
+
+static void cap_handle_start(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
+                             uint16_t port, const uint8_t *body, uint16_t len,
+                             const struct cfg *c,
+                             void (*provision)(int, const uint8_t *, uint16_t,
+                                               const struct cfg *),
+                             void (*reply)(mbedtls_ssl_context *, uint16_t,
+                                           const uint8_t *, const uint8_t *,
+                                           uint16_t))
+{
+    if (cap_start_blocks_ax5(body, len, port)) {
+        fprintf(stderr, "RX 0x6016 port=0x%04x: 5 GHz AX or invalid channel record refused\n",
+                port);
+        return;
+    }
+    const uint8_t *cv = NULL; uint16_t cl = 0;
+    if (find_el(body, len, 0x0a, &cv, &cl) && cl)
+        vchan_from_tlv(port, cv, cl);
+    printf("RX 0x6016 start port=0x%04x len=%u -> ack 0xE016\n", port, len);
+    fflush(stdout);
+    if (c->mgmt_relay || c->mgmt_source) {
+        const uint8_t *iv = NULL; uint16_t il = 0;
+        if (find_el(body, len, 0x48, &iv, &il) && il == 4)
+            mgmt_vap_add((int)rd32(iv));
+    }
+    provision(port, body, len, c);
+    reply(ssl, TYPE_START_RESP, hdr, NULL, 0);
+}
+
 static int run_once(struct cfg *c)
 {
     mbedtls_net_context fd;
@@ -534,18 +630,8 @@ static int run_once(struct cfg *c)
             fflush(stdout);
         } else if (type == TYPE_START) {   /* ActAp start/config push (SSID/RSN/chan) */
             dump_raw("start", type, port, body, len);
-            const uint8_t *cv = NULL; uint16_t cl = 0;
-            if (find_el(body, len, 0x0a, &cv, &cl) && cl)
-                vchan_from_tlv(port, cv, cl);
-            printf("RX 0x6016 start port=0x%04x len=%u -> ack 0xE016\n", port, len);
-            fflush(stdout);
-            if (c->mgmt_relay || c->mgmt_source) {
-                const uint8_t *iv = NULL; uint16_t il = 0;
-                if (find_el(body, len, 0x48, &iv, &il) && il == 4)
-                    mgmt_vap_add((int)rd32(iv));
-            }
-            vap_provision(port, body, len, c);
-            send_hdr_msg(&ssl, TYPE_START_RESP, hdr + 2, NULL, 0);
+            cap_handle_start(&ssl, hdr + 2, port, body, len, c,
+                             vap_provision, send_hdr_msg);
         } else if (type == TYPE_ECHO) {
             const uint8_t *k = NULL, *iv = NULL;
             uint16_t kl = 0, il = 0;
@@ -684,6 +770,7 @@ static void usage(const char *p)
         "                               own the AP, monitor when hostapd owns it)\n"
         "  --ext-auth-dir DIR           hostapd external-RSN dgram dir (P5)\n"
         "  --country CC                 hostapd country_code (e.g. GR)\n"
+        "  --indoor                     permit indoor-only (NO-OUTDOOR) 5 GHz HE20 rules\n"
         "  --ext-ctrl-dir DIR           hostapd ctrl_interface dir (default: dir above)\n"
         "  --state-file FILE            key-free extmux restart journal\n"
         "  --vap-state FILE             netdev ownership journal\n"
@@ -739,7 +826,7 @@ int main(int argc, char **argv)
            OPT_DC_COOKIE, OPT_DC_ID, OPT_DC_PEER, OPT_APPLY, OPT_NOACK,
            OPT_EAPOL_LEG, OPT_LAB_AP, OPT_LAB_SSID, OPT_LAB_CHAN, OPT_INJECT,
            OPT_PHYS, OPT_DP_BRIDGE, OPT_VAP_MTU, OPT_BCAST, OPT_MGMT_RELAY,
-           OPT_MGMT_SOURCE, OPT_EXTAUTH, OPT_COUNTRY, OPT_VAPAUTO, OPT_NOVAPAUTO,
+           OPT_MGMT_SOURCE, OPT_EXTAUTH, OPT_COUNTRY, OPT_INDOOR, OPT_VAPAUTO, OPT_NOVAPAUTO,
            OPT_EXTCTRL, OPT_STATE, OPT_FOURWAY, OPT_M1RETRY,
            OPT_MLME, OPT_MLME_PORT,
            OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
@@ -784,6 +871,7 @@ int main(int argc, char **argv)
         {"mgmt-source", required_argument, 0, OPT_MGMT_SOURCE},
         {"ext-auth-dir", required_argument, 0, OPT_EXTAUTH},
         {"country", required_argument, 0, OPT_COUNTRY},
+        {"indoor", no_argument, 0, OPT_INDOOR},
         {"ext-ctrl-dir", required_argument, 0, OPT_EXTCTRL},
         {"state-file", required_argument, 0, OPT_STATE},
         {"vap-state", required_argument, 0, OPT_VAPSTATE},
@@ -843,6 +931,7 @@ int main(int argc, char **argv)
         case OPT_DC_PEER: c.dc_peer_port = (uint16_t)atoi(optarg); break;
         case OPT_APPLY: g_apply = 1; break;
         case OPT_COUNTRY: g_vap_country = optarg; break;
+        case OPT_INDOOR: g_ax_indoor = 1; break;
         case OPT_VAPAUTO: c.vap_auto = 1; break;
         case OPT_NOVAPAUTO: c.vap_auto = 0; break;
         case OPT_NOACK: c.no_ack = 1; break;

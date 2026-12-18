@@ -33,7 +33,8 @@
  * 0x6016, so it is a CAP setting (--country / COUNTRY= in the config).  Empty
  * means "do not program a country": 5 GHz will then only come up if something
  * else already set the regdomain. */
-static const char *g_vap_country;
+/* g_vap_country is declared in capagent.c: the channel advertisement
+ * (util.inc) needs it before this file is included. */
 
 static int vap_hostapd_pid(const char *ifname);
 
@@ -197,7 +198,21 @@ static int hostapd_has_eht(void)
 /* hostapd channel lines for one VAP.  wcode is the manager's 0x0c width code.
  * A VHT80 BSS needs both vht_oper_chwidth and the centre-frequency index,
  * otherwise hostapd's DFS start-channel computation fails even on ch36. */
-static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
+static int vap_mgr_band(const uint8_t *chv, uint16_t cl)
+{
+    size_t p = 0;
+    while (p + 4 <= cl) {
+        uint16_t t = rd16(chv + p), l = rd16(chv + p + 2);
+        p += 4;
+        if (p + l > cl) break;
+        if (t == 0x10 && l == 1) return chv[p];
+        p += l;
+    }
+    return 0;
+}
+
+static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
+                              int band)
 {
     /* 6 GHz: hostapd needs an operating class so it selects the 6 GHz mode
      * instead of 2.4/5 GHz (the channel numbers overlap).  Widths and
@@ -263,6 +278,10 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
     } else {
         fprintf(f, "vht_oper_chwidth=0\n");
     }
+    /* M2 opt-in HE20: 20 MHz only. hostapd derives the 5 GHz operating class
+     * (115 for ch36-48) from hw_mode/channel; no op_class= is written. */
+    if (width == 20 && he20_hostapd_wanted(freq, wcode, band))
+        fprintf(f, "ieee80211ax=1\nhe_oper_chwidth=0\n");
 }
 
 /* Program the regulatory domain once, before the first hostapd.  CAPsMAN v2
