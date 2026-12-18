@@ -1,16 +1,61 @@
 /* Offline regression: run the production serializers with this same binary
- * standing in for read-only iw. No agent main, sockets, or AP are started. */
+ * standing in for read-only iw. No agent main, network or AP are started. */
 #include <assert.h>
+#include <sys/socket.h>
+static ssize_t fixture_sendto(int fd, const void *buf, size_t len, int flags,
+                              const struct sockaddr *addr, socklen_t addrlen);
+#define sendto fixture_sendto
 #define main capagent_unused_main
 #include "../capagent.c"
 #undef main
+#undef sendto
+
+static int hint_peer = -1, hints;
+
+static ssize_t fixture_sendto(int fd, const void *buf, size_t len, int flags,
+                              const struct sockaddr *addr, socklen_t addrlen)
+{
+    assert(hint_peer >= 0 && fd == g_nl_cmd_fd);
+    const struct nlmsghdr *req = buf;
+    const struct genlmsghdr *genl = NLMSG_DATA(req);
+    const struct nlattr *attr = (const void *)((const char *)genl + GENL_HDRLEN);
+    assert(genl->cmd == NL80211_CMD_REQ_SET_REG);
+    assert(attr->nla_type == NL80211_ATTR_REG_ALPHA2 && attr->nla_len == NLA_HDRLEN + 3);
+    assert(!memcmp((const char *)attr + NLA_HDRLEN, "GR", 3));
+    struct { struct nlmsghdr hdr; struct nlmsgerr ack; } reply = {
+        .hdr = { .nlmsg_len = sizeof(reply), .nlmsg_type = NLMSG_ERROR,
+                 .nlmsg_seq = req->nlmsg_seq },
+    };
+    hints++;
+    assert(!setenv("M1_HINT", "GR", 1));
+    assert(write(hint_peer, &reply, sizeof(reply)) == sizeof(reply));
+    return (ssize_t)len;
+}
+
+static void fixture_delay(const char *mode, const char *hang, const char *close_first)
+{
+    if (strcmp(mode, hang) && strcmp(mode, close_first)) return;
+    assert(!fflush(stdout));
+    if (!strcmp(mode, close_first)) close(STDOUT_FILENO);
+    sleep(3);
+}
 
 static int fixture_iw(const char *op)
 {
     const char *mode = getenv("M1_FIXTURE");
     if (!mode) mode = "ok";
     if (!strcmp(op, "reg")) {
-        printf("global\ncountry %s: DFS-ETSI\n", !strcmp(mode, "world") ? "00" : "GR");
+        const char *country = !strcmp(mode, "world") ? "00" : "GR";
+        if (!strcmp(mode, "cold") || !strcmp(mode, "stuck-world")) {
+            const char *fd = getenv("M1_DELAY_FD");
+            char token;
+            assert(fd);
+            /* Even after ACK the first fresh snapshot remains in world. */
+            if (!getenv("M1_HINT") || read(atoi(fd), &token, 1) == 1 ||
+                !strcmp(mode, "stuck-world")) country = "00";
+        }
+        if (!strcmp(mode, "wrong-country")) country = "US";
+        printf("global\ncountry %s: DFS-ETSI\n", country);
         printf("\t(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, %s\n",
                !strcmp(mode, "unknown-flag") ? "UNKNOWN-RESTRICTION" : "AUTO-BW");
         puts("\t(5250 - 5350 @ 80), (N/A, 23), (0 ms), DFS");
@@ -20,6 +65,7 @@ static int fixture_iw(const char *op)
             printf("\nphy#%d (self-managed)\ncountry GR: DFS-ETSI\n"
                    "\t(5150 - 5250 @ 80), (N/A, 23), (N/A), NO-HE\n",
                    !strcmp(mode, "own-phy") ? 0 : 42);
+        fixture_delay(mode, "reg-hang", "reg-close-hang");
         return !strcmp(mode, "reg-error");
     }
     if (strcmp(op, "phy")) return 1;
@@ -27,8 +73,9 @@ static int fixture_iw(const char *op)
          "\tSupported Ciphers:\n\t\t* CCMP-128 (00-0f-ac-04)\n"
          "\tvalid interface combinations:\n\t\t * #{ AP } <= 8,\n"
          "\tBand 1:\n\t\tHE Iftypes: AP\n\t\tFrequencies:\n"
-         "\t\t\t* 2412.0 MHz [1] (20.0 dBm)\n"
-         "\tBand 2:");
+         "\t\t\t* 2412.0 MHz [1] (20.0 dBm)");
+    if (!strcmp(mode, "2g-only")) return 0;
+    puts("\tBand 2:");
     puts(!strcmp(mode, "not-he-ap") ? "\t\tHE Iftypes: managed" : "\t\tHE Iftypes: AP");
     puts("\t\tFrequencies:\n"
          "\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n"
@@ -37,6 +84,7 @@ static int fixture_iw(const char *op)
     if (!strcmp(mode, "contradictory-phy")) puts("\t\t\t* 5180.0 MHz [36] (disabled)");
     if (!strcmp(mode, "has-6g")) puts("\tBand 3:\n\t\tHE Iftypes: AP\n"
                                        "\t\tFrequencies:\n\t\t\t* 5955.0 MHz [1] (20.0 dBm)");
+    fixture_delay(mode, "phy-hang", "phy-close-hang");
     return !strcmp(mode, "phy-error");
 }
 
@@ -207,7 +255,7 @@ static int newphy_ax_mask(void)
 {
     uint8_t b[BODY_MAX], mac[6] = {2};
     size_t n;
-    build_newphy(b, mac, 0, &n);
+    build_newphy(b, mac, 0, &n, !wl_legacy());
     int ax = 0;
     for (size_t i = 0; i < n; i += 4 + rd16(b + i + 2))
         if (rd16(b + i) == 0x4d && rd16(b + i + 2) == 5 && b[i + 4] == 0x04)
@@ -215,9 +263,78 @@ static int newphy_ax_mask(void)
     return ax;
 }
 
+static void probe_deadline_test(void)
+{
+    const char *const modes[][3] = {
+        {"phy-hang", "phy-close-hang", "phy-error"},
+        {"reg-hang", "reg-close-hang", "reg-error"},
+    };
+    for (int reg = 0; reg <= 1; reg++) {
+        for (size_t i = 0; i < 3; i++) {
+            struct timespec before, after;
+            assert(!setenv("M1_FIXTURE", modes[reg][i], 1));
+            assert(!clock_gettime(CLOCK_MONOTONIC, &before));
+            unsigned mask = he20_iw_mask(0, "phy0", reg);
+            assert(!clock_gettime(CLOCK_MONOTONIC, &after));
+            long ms = (after.tv_sec - before.tv_sec) * 1000L +
+                      (after.tv_nsec - before.tv_nsec) / 1000000L;
+            if (mask || ms >= 2200) {
+                fprintf(stderr, "M1 %s: mask=%u elapsed=%ld ms\n", modes[reg][i], mask, ms);
+                exit(1);
+            }
+            assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+        }
+    }
+    assert(!unsetenv("M1_FIXTURE"));
+    puts("M1 bounded HE20 probes: PASS");
+}
+
+static void cold_discovery_test(int adopted)
+{
+    int ack[2], delay[2];
+    char fd[24];
+    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, ack));
+    assert(!pipe(delay));
+    size_t tokens = adopted ? 1 : 3;
+    assert(write(delay[1], "123", tokens) == (ssize_t)tokens);
+    close(delay[1]);
+    snprintf(fd, sizeof(fd), "%d", delay[0]);
+    assert(!setenv("M1_DELAY_FD", fd, 1));
+    assert(!unsetenv("M1_HINT"));
+    g_nl_cmd_fd = ack[0];
+    hint_peer = ack[1];
+    g_wl_legacy = 0;
+    assert(!setenv("M1_FIXTURE", "2g-only", 1));
+    assert(!newphy_ax_mask() && !hints);
+    assert(!setenv("M1_FIXTURE", "has-6g", 1));
+    assert(newphy_ax_mask() == 7 && !hints);
+    assert(!setenv("M1_FIXTURE", adopted ? "cold" : "stuck-world", 1));
+    g_vap_country = "00";
+    assert(!newphy_ax_mask() && !hints);
+    g_vap_country = "GR";
+    assert(!he20_iw_mask(0, "phy0", 1));
+    int mask = newphy_ax_mask();
+    if (hints != 1 || mask != adopted) {
+        fprintf(stderr, "M1 cold NEWPHY: country hints=%d AX mask=%d (want 1/%d)\n",
+                hints, mask, adopted);
+        exit(1);
+    }
+    char token;
+    assert(read(delay[0], &token, 1) == 0);
+    uint8_t b[BODY_MAX];
+    size_t n = add_channel_tlvs(b, 0, 0);
+    assert(count_row(b, n, 5180, 0x04, 1) == adopted);
+    assert(count_row(b, n, 5180, 0x03, 1) == 1 && hints == 1);
+    close(ack[0]);
+    close(ack[1]);
+    close(delay[0]);
+    printf("M1 cold NEWPHY/CREATEVAP with %s country adoption: PASS\n",
+           adopted ? "delayed" : "no");
+}
+
 static void regulatory_tests(void)
 {
-    static const char *const bad[] = {"world", "unknown-flag", "overlap", "own-phy",
+    static const char *const bad[] = {"world", "wrong-country", "unknown-flag", "overlap", "own-phy",
         "reg-error", "not-he-ap", "contradictory-phy", "phy-error"};
     uint8_t b[BODY_MAX], baseline[BODY_MAX];
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -261,6 +378,16 @@ int main(int argc, char **argv)
     assert(!setenv("CAPAGENT_IW", argv[0], 1));
     g_ax_indoor = 1;
     g_vap_country = "GR";
+    g_wl_legacy = 1; /* No regulatory writes in the other serializer tests. */
+    for (int adopted = 0; adopted <= 1; adopted++) {
+        int status;
+        assert(!fflush(stdout));
+        pid_t pid = fork(); /* Each scenario begins without a cached country ACK. */
+        assert(pid >= 0);
+        if (!pid) { cold_discovery_test(adopted); exit(0); }
+        assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
+    probe_deadline_test();
     uint8_t b[BODY_MAX];
     int ax = newphy_ax_mask();
     size_t n = add_channel_tlvs(b, 0, 0);

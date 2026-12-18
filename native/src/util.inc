@@ -590,7 +590,8 @@ static uint32_t phy_freq_hint(int phy)
     return 0;
 }
 
-static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
+static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out,
+                         int prepare_regdomain)
 {
     uint8_t v16[2], v32[4];
     /* MT7603E/MT7612E support TKIP and CCMP-128 only: no GCMP/GCMP-256 and
@@ -650,7 +651,8 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
             if (pb.freq[i] >= 5925) have6 = 1;
         }
         int discovery = have5 && !have6;
-        unsigned he20 = discovery ? he20_discovery_mask(phy, &pb) : 0;
+        unsigned he20 = discovery
+                      ? he20_discovery_mask(phy, &pb, prepare_regdomain && pc.has_he) : 0;
         for (int i = 0; i < pb.nband && nid < (int)sizeof(ids); i++) {
             int dup = 0;
             for (int k = 0; k < nid; k++)
