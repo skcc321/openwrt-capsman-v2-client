@@ -503,7 +503,7 @@ static void vap_phy_bss(FILE *f, const char *kw, const struct own_entry *e,
         fprintf(f, "driver=nl80211\nauth_algs=1\n");
         vap_write_channel(f, chan_freq, vap_mgr_width(chv, cl),
                           chan_freq >= 5925 && phy_has_eht(ch->port >> 8) &&
-                          hostapd_has_eht());
+                          hostapd_has_eht(), vap_mgr_band(chv, cl));
     }
     /* dtim-period is per VAP (0x6016 TLV 0x24, a u32). */
     if (dtv && dtl >= 4) {
