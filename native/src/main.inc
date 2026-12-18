@@ -51,13 +51,12 @@ static void cap_reset_session(void)
     vapid_gc();                  /* keep MAC->vapid while the netdev lives */
 }
 
-/* START-time re-check of one channel: same inventory/iw/regulatory sources
- * as discovery, evaluated for the phy the START addresses. */
+/* START-time re-check uses the bounded PHY and regulatory probes for the
+ * addressed radio, without a second legacy inventory command. */
 static int he20_start_allowed(int port, uint32_t freq)
 {
-    struct phy_bands pb;
-    read_phy_bands(port >> 8, &pb);
-    unsigned m = he20_discovery_mask(port >> 8, &pb, 0);
+    if ((port >> 8) >= MAX_RADIOS) return 0;
+    unsigned m = he20_discovery_mask(port >> 8, NULL, 0);
     for (unsigned i = 0; i < HE20_COUNT; i++)
         if (freq == HE20_FREQ(i)) return (m >> i) & 1;
     return 0;

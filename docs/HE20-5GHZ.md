@@ -28,8 +28,11 @@ and announces `5ghz-ax` with width mask `0x01`, only if **all** hold:
 A 5 GHz `0x04` START is accepted only for one 20 MHz row on a channel the same
 check still allows; it then writes `ieee80211ax=1` / `he_oper_chwidth=0` to
 hostapd. Any other 5 GHz AX START (other width, other channel, mixed rows,
-truncated TLVs, regulatory refusal) is refused without a success ACK. Legacy
-bands, 6 GHz (`0x04` also denotes 6 GHz HE) and the 2.4 GHz path are unchanged.
+regulatory refusal) is refused without a success ACK. Structurally valid
+legacy and 2.4 GHz records, and 6 GHz HE (`0x04` with one four-byte 6 GHz
+frequency), continue on the existing path. The gate also refuses truncated
+channel records regardless of band, and cannot treat ambiguous `0x04` rows
+as 6 GHz.
 
 With automatic VAP provisioning enabled in CAP-owned mode, the CAP sends the
 configured country as a normal nl80211 hint before evaluating an eligible
@@ -51,8 +54,9 @@ band it cannot serve.
 - A country adopted after the bounded startup checks does not trigger a new
   NEWPHY on the same connection. The next session checks again.
 - The two HE20-specific `iw` commands each have a one-second read/exit
-  deadline. Incomplete or failed output is discarded. Other `iw` callers
-  (including the legacy PHY inventory probes) are unchanged.
+  deadline. Incomplete or failed output is discarded. The START gate uses
+  only those bounded probes; legacy PHY inventory callers elsewhere are
+  unchanged.
 - A BSS rebuilt from the saved ownership journal is not re-checked; it keeps
   the mode it was admitted with.
 - On a tri-band PHY the existing NEWPHY logic still announces `0x04` (shared

@@ -1,5 +1,6 @@
 /* Offline regression: run the production serializers with this same binary
  * standing in for read-only iw. No agent main, network or AP are started. */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <sys/socket.h>
 static ssize_t fixture_sendto(int fd, const void *buf, size_t len, int flags,
@@ -289,6 +290,28 @@ static void probe_deadline_test(void)
     puts("M1 bounded HE20 probes: PASS");
 }
 
+static void start_probe_deadline_test(void)
+{
+    uint8_t body[128], hdr[10] = {0};
+    struct cfg c = { .vap_auto = 1 };
+    uint16_t n = (uint16_t)add_chan_desc(body, 0, 5180, 1, 0x04, 5180);
+    provisions = acks = 0;
+    assert(!setenv("M1_FIXTURE", "has-6g", 1));
+    cap_handle_start(NULL, hdr, 0, body, n, &c, no_rf, no_wire);
+    assert(!provisions && !acks);
+    assert(!setenv("M1_FIXTURE", "phy-hang", 1));
+    int64_t start = he20_now_ms();
+    cap_handle_start(NULL, hdr, 0, body, n, &c, no_rf, no_wire);
+    int64_t elapsed = he20_now_ms() - start;
+    if (elapsed >= 2200) {
+        fprintf(stderr, "M1 hung iw on START took %lld ms\n", (long long)elapsed);
+        exit(1);
+    }
+    assert(!provisions && !acks);
+    assert(!unsetenv("M1_FIXTURE"));
+    puts("M1 bounded fail-closed HE20 START: PASS");
+}
+
 static void cold_discovery_test(int adopted)
 {
     int ack[2], delay[2];
@@ -388,6 +411,7 @@ int main(int argc, char **argv)
         assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
     }
     probe_deadline_test();
+    start_probe_deadline_test();
     uint8_t b[BODY_MAX];
     int ax = newphy_ax_mask();
     size_t n = add_channel_tlvs(b, 0, 0);

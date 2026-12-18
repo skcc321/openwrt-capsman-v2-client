@@ -55,6 +55,9 @@ static unsigned he20_phy_mask(FILE *fp)
                 p += 1 + strspn(p + 1, " \t");
             }
         } else if (*p == '*') {
+            /* 0x04 is shared with 6 GHz. START uses this fresh inventory
+             * directly rather than a second, legacy unbounded iw probe. */
+            if (parse_iw_frequency(line, &f) && f >= 5925) return 0;
             /* Parse the prefix without flags so even a disabled duplicate
              * cannot make a contradictory inventory look eligible. */
             char *suffix = strchr(line, '(');
@@ -262,12 +265,16 @@ static int he20_has_country(void)
 static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb, int prepare)
 {
     if (!he20_has_country()) return 0;
-    /* 0x04 is shared with 6 GHz. Leave a 6 GHz inventory untouched. */
-    unsigned inventory = 0;
-    for (int j = 0; j < pb->nfreq; j++) {
-        if (pb->freq[j] >= 5925) return 0;
-        for (unsigned i = 0; i < HE20_COUNT; i++)
-            if (pb->freq[j] == HE20_FREQ(i)) inventory |= 1u << i;
+    /* Discovery intersects its emitted inventory with the fresh probe;
+     * START has no inventory in hand and uses the bounded probe alone. */
+    unsigned inventory = (1u << HE20_COUNT) - 1;
+    if (pb) {
+        inventory = 0;
+        for (int j = 0; j < pb->nfreq; j++) {
+            if (pb->freq[j] >= 5925) return 0;
+            for (unsigned i = 0; i < HE20_COUNT; i++)
+                if (pb->freq[j] == HE20_FREQ(i)) inventory |= 1u << i;
+        }
     }
     if (!inventory) return 0;
     int idx = real_phy(phy);
