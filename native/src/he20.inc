@@ -3,8 +3,7 @@
  * support for the channel and `iw reg get` (for the configured --country)
  * allows a clean 20 MHz HE rule. Anything unparsed, missing or restricted
  * fails closed. Indoor-only (NO-OUTDOOR) rules count only with
- * --indoor / INDOOR=yes. The legacy and 6 GHz inventories are never altered
- * and no country hint is issued here. */
+ * --indoor / INDOOR=yes. The legacy and 6 GHz inventories are never altered. */
 
 #define HE20_FIRST 5180u
 #define HE20_COUNT 4u
@@ -165,12 +164,29 @@ static unsigned he20_reg_mask(FILE *fp, int phy, const char *country)
     return seen[1] ? global & good[1] & ~bad[1] : global;
 }
 
-/* Read-only commands, without a shell. Ignore even good-looking partial
- * output if iw fails. SIGCHLD has no asynchronous reaper in this path. */
+static int64_t he20_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Read-only commands, without a shell. A single deadline covers stdout
+ * and exit; parsing only starts after EOF and successful exit. */
 static unsigned he20_iw_mask(int phy, const char *name, int reg)
 {
+    const size_t cap = 256 * 1024;
+    char *buf = malloc(cap);
     int fd[2], status;
-    if (pipe(fd) != 0) return 0;
+    unsigned mask = 0;
+    if (!buf) return 0;
+    int64_t start = he20_now_ms();
+    if (start < 0 || pipe(fd) < 0) goto done;
+    if (fcntl(fd[0], F_SETFL, O_NONBLOCK) < 0) {
+        close(fd[0]);
+        close(fd[1]);
+        goto done;
+    }
     const char *iw = iw_exe();
     pid_t pid = fork();
     if (!pid) {
@@ -182,22 +198,70 @@ static unsigned he20_iw_mask(int phy, const char *name, int reg)
         _exit(127);
     }
     close(fd[1]);
-    if (pid < 0) { close(fd[0]); return 0; }
-    unsigned mask = 0;
-    FILE *fp = fdopen(fd[0], "r");
-    if (fp) {
-        mask = reg ? he20_reg_mask(fp, phy, g_vap_country) : he20_phy_mask(fp);
-        fclose(fp);
-    } else close(fd[0]);
-    pid_t r;
-    do { r = waitpid(pid, &status, 0); } while (r < 0 && errno == EINTR);
-    return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? mask : 0;
+    if (pid < 0) { close(fd[0]); goto done; }
+
+    size_t len = 0;
+    int eof = 0;
+    for (;;) {
+        int64_t now = he20_now_ms();
+        if (now < 0 || now - start >= 1000) break;
+        int left = (int)(1000 - (now - start));
+        if (eof) {
+            pid_t r = waitpid(pid, &status, WNOHANG);
+            if (r == pid) {
+                pid = -1;
+                if (WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+                    len && !memchr(buf, '\0', len)) {
+                    FILE *fp = fmemopen(buf, len, "r");
+                    if (fp) {
+                        mask = reg ? he20_reg_mask(fp, phy, g_vap_country)
+                                   : he20_phy_mask(fp);
+                        fclose(fp);
+                    }
+                }
+                break;
+            }
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                pid = -1;
+                break;
+            }
+            poll(NULL, 0, left < 10 ? left : 10);
+            continue;
+        }
+        struct pollfd pfd = { .fd = fd[0], .events = POLLIN };
+        int ready = poll(&pfd, 1, left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        ssize_t n = read(fd[0], buf + len, cap - len);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n < 0) break;
+        eof = n == 0;
+        len += (size_t)n;
+        if (len == cap) break;
+    }
+    close(fd[0]);
+    if (pid > 0) {
+        /* No asynchronous reaper here: this PID still belongs to us. */
+        kill(pid, SIGKILL);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    }
+done:
+    free(buf);
+    return mask;
 }
 
-static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb)
+static int vap_set_regdomain(int early);
+
+static int he20_has_country(void)
 {
-    if (!g_vap_country || strlen(g_vap_country) != 2 ||
-        strspn(g_vap_country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != 2) return 0;
+    return g_vap_country && strlen(g_vap_country) == 2 &&
+           strspn(g_vap_country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 2;
+}
+
+static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb, int prepare)
+{
+    if (!he20_has_country()) return 0;
     /* 0x04 is shared with 6 GHz. Leave a 6 GHz inventory untouched. */
     unsigned inventory = 0;
     for (int j = 0; j < pb->nfreq; j++) {
@@ -209,8 +273,18 @@ static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb)
     int idx = real_phy(phy);
     char name[32];
     phy_name_by_index(idx, name, sizeof(name));
-    unsigned hw = inventory & he20_iw_mask(idx, name, 0);
-    return hw ? hw & he20_iw_mask(idx, name, 1) : 0;
+    /* NEWPHY must not depend on START reaching vap_provision() first.
+     * The ACK is only for the request: allow two short retries for cfg80211
+     * to apply it, and require fresh regulatory and PHY evidence each time.
+     * If it never applies, continue the session without 5 GHz AX rows. */
+    int retries = prepare && vap_set_regdomain(1) == 0 ? 2 : 0;
+    do {
+        unsigned hw = inventory & he20_iw_mask(idx, name, 0);
+        unsigned mask = hw ? hw & he20_iw_mask(idx, name, 1) : 0;
+        if (mask) return mask;
+        if (retries) usleep(100000);
+    } while (retries--);
+    return 0;
 }
 
 /* hostapd HE20 is requested only for the exact row (width code 1, band

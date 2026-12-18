@@ -130,7 +130,7 @@
 
 static uint64_t g_sta_ident;   /* last manager station-level ident */
 static struct extmux *g_extmux; /* W8 multi-VAP ext-auth relay, or NULL */
-static const char *g_vap_country; /* --country: the legacy VAP path applies the hint */
+static const char *g_vap_country; /* --country: administrator's regulatory hint */
 static int g_ax_indoor;           /* --indoor: permit indoor-only (NO-OUTDOOR) HE20 rules */
 static int g_phy_map[MAX_RADIOS] = { 0,1,2,3,4,5,6,7 };
 static int real_phy(int phy)

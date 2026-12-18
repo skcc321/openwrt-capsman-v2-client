@@ -57,7 +57,7 @@ static int he20_start_allowed(int port, uint32_t freq)
 {
     struct phy_bands pb;
     read_phy_bands(port >> 8, &pb);
-    unsigned m = he20_discovery_mask(port >> 8, &pb);
+    unsigned m = he20_discovery_mask(port >> 8, &pb, 0);
     for (unsigned i = 0; i < HE20_COUNT; i++)
         if (freq == HE20_FREQ(i)) return (m >> i) & 1;
     return 0;
@@ -330,7 +330,8 @@ static int run_once(struct cfg *c)
 
     for (int phy = 0; phy < c->nradios; phy++) {
         size_t n;
-        build_newphy(body, c->macs[phy], phy, &n);
+        build_newphy(body, c->macs[phy], phy, &n,
+                     c->vap_auto && !wl_legacy() && !own_forced_readonly(c));
         if (send_msg(&ssl, TYPE_NEWPHY, (uint16_t)(phy << 8), body,
                      (uint16_t)n) != 0) goto out;
         printf("NEWPHY phy=%d mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -769,7 +770,7 @@ static void usage(const char *p)
         "                               Auth/AssocReq source (auto: nl80211 when we\n"
         "                               own the AP, monitor when hostapd owns it)\n"
         "  --ext-auth-dir DIR           hostapd external-RSN dgram dir (P5)\n"
-        "  --country CC                 hostapd country_code (e.g. GR)\n"
+        "  --country CC                 regulatory country hint (e.g. GR)\n"
         "  --indoor                     permit indoor-only (NO-OUTDOOR) 5 GHz HE20 rules\n"
         "  --ext-ctrl-dir DIR           hostapd ctrl_interface dir (default: dir above)\n"
         "  --state-file FILE            key-free extmux restart journal\n"

@@ -110,7 +110,7 @@ static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
         }
     }
     /* Additive only. Leave room for CREATEVAP's following 0x61 and 0xb7. */
-    unsigned he20 = he20_discovery_mask(phy, &pb);
+    unsigned he20 = he20_discovery_mask(phy, &pb, 0);
     size_t reserve = 8 + 4 + PHY_MAX_FREQ * 4;
     for (unsigned i = 0; i < HE20_COUNT; i++)
         if ((he20 & (1u << i)) && n <= BODY_MAX - reserve - 22)

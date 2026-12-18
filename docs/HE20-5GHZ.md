@@ -30,7 +30,14 @@ check still allows; it then writes `ieee80211ax=1` / `he_oper_chwidth=0` to
 hostapd. Any other 5 GHz AX START (other width, other channel, mixed rows,
 truncated TLVs, regulatory refusal) is refused without a success ACK. Legacy
 bands, 6 GHz (`0x04` also denotes 6 GHz HE) and the 2.4 GHz path are unchanged.
-The CAP never issues a regulatory hint for this and never forces a country.
+
+With automatic VAP provisioning enabled in CAP-owned mode, the CAP sends the
+configured country as a normal nl80211 hint before evaluating an eligible
+radio's first NEWPHY advertisement, rather than waiting for START. An ACK is
+not proof the kernel has adopted the country. NEWPHY can retry the readback
+twice, then continues without AX if the gate still fails. CREATEVAP and START
+always use fresh readback; neither sends a hint as part of this check. This
+does not force a country or override any restrictions.
 
 HE40/HE80, DFS channels and 5 GHz above 5240 MHz are not provisioned as AX.
 
@@ -41,11 +48,11 @@ band it cannot serve.
 
 ## Known limits
 
-- The gate reads the kernel's regulatory state when NEWPHY/CREATEVAP are
-  built. capagent programs `--country` only when it accepts its first START,
-  so on a CAP whose regdomain is not already the configured country at boot
-  the first session announces no `5ghz-ax`; a later session does. (RA80-01
-  boots with `country GR` in the global and both self-managed PHY sections.)
+- A country adopted after the bounded startup checks does not trigger a new
+  NEWPHY on the same connection. The next session checks again.
+- The two HE20-specific `iw` commands each have a one-second read/exit
+  deadline. Incomplete or failed output is discarded. Other `iw` callers
+  (including the legacy PHY inventory probes) are unchanged.
 - A BSS rebuilt from the saved ownership journal is not re-checked; it keeps
   the mode it was admitted with.
 - On a tri-band PHY the existing NEWPHY logic still announces `0x04` (shared
@@ -56,11 +63,15 @@ band it cannot serve.
 ## Test
 
 ```sh
-M=$HOME/workspace/capsman-lab/build/mbedtls-ccm-x86_64   # any host mbedTLS
+make -C native m1-he20-test          # host mbedTLS headers and libraries installed
+
+# or against a local mbedTLS build tree (-no-pie is needed with static libs):
+M=/path/to/mbedtls
 make -C native m1-he20-test HOST_MBEDTLS_INC="$M/include" \
   HOST_MBEDTLS_LIBS="-no-pie $M/library/libmbedtls.a $M/library/libmbedx509.a $M/library/libmbedcrypto.a"
 ```
 
 The test runs the real NEWPHY/CREATEVAP serializers, START handler and
-hostapd writer against a fixture binary standing in for read-only `iw`.
-The `iw` text is synthetic; it is not a measurement of any device.
+hostapd writer against synthetic `iw` output. A local mock nl80211 ACK
+exercises delayed and missing country adoption; fixtures also cover valid
+output followed by a hang or failed exit. This is not a device measurement.

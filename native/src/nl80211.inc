@@ -143,7 +143,10 @@ static int nl_resolve_family(int fd)
         return -1;
 
     uint8_t rbuf[4096];
-    int n = recv(fd, rbuf, sizeof(rbuf), 0);
+    /* An early regulatory request can be the first generic-netlink user. */
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    if (poll(&pfd, 1, 2000) <= 0) return -1;
+    int n = recv(fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
     if (n <= 0) return -1;
     for (struct nlmsghdr *nlh = (struct nlmsghdr *)rbuf; NLMSG_OK(nlh, n);
          nlh = NLMSG_NEXT(nlh, n)) {
