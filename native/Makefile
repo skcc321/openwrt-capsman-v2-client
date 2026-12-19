@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test ctlplane-robust-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -127,8 +127,30 @@ datachan-test: tests/test_datachan.c src/datachan.inc src/datapath.inc
 	    -lmbedcrypto
 	$(W53_TEST_DIR)/test_datachan
 
+HOST_MBEDTLS_CFLAGS  ?=
+HOST_MBEDTLS_LDFLAGS ?=
+HOST_MBEDTLS_LIBS    ?= -lmbedtls -lmbedx509 -lmbedcrypto
+
+# Host test: malformed/reordered/truncated manager messages through the real
+# CREATEVAP/START/DESTROY handlers plus a parser sweep, under ASan/UBSan.
+# Runs in a private user/mount/network namespace with tmpfs /tmp and /var/run
+# because the handlers use those paths; needs util-linux `unshare` and
+# unprivileged user namespaces.  detect_leaks=0: LeakSanitizer cannot run
+# inside the namespace.  Point HOST_MBEDTLS_CFLAGS/LDFLAGS at a non-system
+# mbedTLS 3.x if needed.
+ctlplane-robust-test: tests/test_ctlplane_robust.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	    -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format-truncation -Isrc \
+	    $(HOST_MBEDTLS_CFLAGS) -o $(W53_TEST_DIR)/test_ctlplane_robust \
+	    tests/test_ctlplane_robust.c src/extmux.c $(HOST_MBEDTLS_LDFLAGS) $(HOST_MBEDTLS_LIBS)
+	@t=$$(cd $(W53_TEST_DIR) && pwd -P)/test_ctlplane_robust; \
+	case "$$t" in /tmp/*|/var/run/*) echo "W53_TEST_DIR must not be under /tmp or /var/run"; exit 1;; esac; \
+	unshare -rmn true 2>/dev/null || { echo "ctlplane-robust-test: unprivileged user namespaces unavailable (e.g. AppArmor kernel.apparmor_restrict_unprivileged_userns=1)"; exit 1; }; \
+	unshare -rmn sh -c "mount -t tmpfs t /tmp && mount -t tmpfs t /var/run && ASAN_OPTIONS=detect_leaks=0 $$t"
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test ctlplane-robust-test
