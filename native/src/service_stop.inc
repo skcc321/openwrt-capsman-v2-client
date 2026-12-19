@@ -321,3 +321,25 @@ static int vap_stop_hostapds(void)
     }
     return 0;
 }
+
+/* Restart handoff: forget the live hostapds the journal names (the next
+ * instance adopts them) and stop whatever else this instance still holds. */
+static int vap_release_journaled_hostapds(void)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < g_hostapd_count; i++) {
+        struct hostapd_handle *h = &g_hostapd_handles[i];
+        int journaled = 0;
+        for (int j = 0; j < OWN_MAX && !journaled; j++) {
+            const struct own_entry *e = &g_own[j];
+            journaled = e->used && e->owner == OWN_CAPAGENT && e->pid == h->pid;
+        }
+        if (journaled && !vap_handle_exited(h->fd)) {
+            close(h->fd);
+            continue;
+        }
+        g_hostapd_handles[kept++] = *h;
+    }
+    g_hostapd_count = kept;
+    return vap_stop_hostapds();
+}
