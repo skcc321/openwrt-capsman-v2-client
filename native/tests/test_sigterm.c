@@ -281,6 +281,62 @@ static int test_init_reload(const char *init, const char *event, pid_t agent)
     return WEXITSTATUS(status) == 0;
 }
 
+/* Explicit restart must announce the handoff (USR1, instance1 only) before
+ * the stop; a multi-identity layout must not. Calls are recorded in order. */
+static int test_init_restart(const char *init)
+{
+    static const char *const layouts[] = { "single", "multi" };
+    static const char *const expect[] = {
+        "stop\n---\nsignal capagent|instance1|USR1\nstop\nstart\n",
+        "stop\n---\nstop\nstart\n",
+    };
+    for (int k = 0; k < 2; k++) {
+        char path[] = OWN_TMP_DIR "/restart.XXXXXX";
+        int fd = mkstemp(path);
+        assert(fd >= 0 && close(fd) == 0);
+        char multi[sizeof(path) + 8];
+        snprintf(multi, sizeof(multi), "%s.multi", path);
+        FILE *m = fopen(multi, "w");
+        assert(m && fputs(k ? "# comment\n\nid1 ident 02:00:00:00:00:01\n" : "# none\n", m) >= 0 &&
+               fclose(m) == 0);
+        pid_t shell = fork();
+        assert(shell >= 0);
+        if (!shell) {
+            execl("/bin/sh", "sh", "-ec",
+                  ". \"$1\"; CONF=/dev/null; initscript=/etc/init.d/capagent; log=$2; MULTI_CONF=$3; "
+                  "procd_send_signal() { echo \"signal $1|$2|$3\" >>\"$log\"; }; "
+                  "stop() { echo stop >>\"$log\"; }; start() { echo start >>\"$log\"; }; "
+                  "stop; reload_service; echo --- >>\"$log\"; restart",
+                  "restart-fixture", init, path, multi, (char *)NULL);
+            _exit(127);
+        }
+        int status;
+        assert(waitpid(shell, &status, 0) == shell && WIFEXITED(status) && !WEXITSTATUS(status));
+        char buf[256] = "";
+        FILE *f = fopen(path, "r");
+        assert(f && fread(buf, 1, sizeof(buf) - 1, f) > 0 && fclose(f) == 0);
+        assert(unlink(path) == 0 && unlink(multi) == 0);
+        /* The one-file native/deploy script has no multi-identity layout. */
+        int single_only = !strstr(init, "openwrt/");
+        assert(!strcmp(buf, expect[single_only ? 0 : k]));
+        printf("%s: %s layout: %s\n", init, layouts[k], single_only || !k
+               ? "restart announces USR1 to instance1 before stop; plain stop and reload do not"
+               : "multi-identity restart keeps the stop behaviour");
+    }
+    return 0;
+}
+
+static int test_handoff_window(void)
+{
+    assert(!cap_handoff_valid(0, 100));                           /* never requested */
+    assert(cap_handoff_valid(100, 100));                          /* TERM right after */
+    assert(cap_handoff_valid(100, 100 + CAP_HANDOFF_WINDOW_S));
+    assert(!cap_handoff_valid(100, 101 + CAP_HANDOFF_WINDOW_S));  /* abandoned restart */
+    assert(!cap_handoff_valid(100, 99));                          /* USR1 after the TERM */
+    puts("restart handoff intent expires, so an abandoned restart cannot turn a later stop into a handoff");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (!strcmp(argv[0], "hostapd")) {
@@ -320,7 +376,12 @@ int main(int argc, char **argv)
         puts("SIGTERM cancels hostapd readiness wait");
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "init-restart")) return test_init_restart(argv[2]);
+    if (argc > 1 && !strcmp(argv[1], "handoff-window")) return test_handoff_window();
     int stuck = argc > 1 && !strcmp(argv[1], "stuck");
+    int partial = argc > 1 && !strcmp(argv[1], "handoff-partial");
+    int handoff = partial || (argc > 1 && !strcmp(argv[1], "handoff"));
+    int crash = argc > 1 && !strcmp(argv[1], "crash");
     int replaced = argc > 1 && !strcmp(argv[1], "replaced");
     int rebound = argc > 1 && !strcmp(argv[1], "rebound");
     int handshake = argc > 1 && !strcmp(argv[1], "handshake");
@@ -356,6 +417,7 @@ int main(int argc, char **argv)
         assert(getsockname(listener, (void *)&local, &len) == 0 && listen(listener, 1) == 0);
         snprintf(port, sizeof(port), "%u", ntohs(local.sin_port));
     }
+    char row_buf[2048];
     int ready[2], output[2];
     assert(pipe(ready) == 0 && pipe(output) == 0);
     pid_t agent = fork();
@@ -381,7 +443,7 @@ int main(int argc, char **argv)
             assert(pid > 0);
             assert(fprintf(f, "port=%04x ifname=phy%d-ap0 owner=capagent "
                           "pid=%d active=1 created=1 start=00030004%08x\n",
-                          i << 8, i, pid, 0x74657374 + i) > 0);
+                          i << 8, i, partial && i ? 0 : pid, 0x74657374 + i) > 0);
         }
         assert(fclose(f) == 0);
         close(ready[1]);
@@ -464,12 +526,58 @@ int main(int argc, char **argv)
                                   own_now_ms() + 250) == 1);
     }
     uint64_t started = own_now_ms();
-    if (reload_preserved) assert(kill(agent, SIGTERM) == 0);
+    if (handoff) assert(kill(agent, SIGUSR1) == 0);   /* init restart: intent first */
+    if (crash) assert(kill(agent, SIGKILL) == 0);
+    else if (reload_preserved) assert(kill(agent, SIGTERM) == 0);
     int status = 0;
     assert(waitpid(agent, &status, 0) == agent);
     if (events) fclose(events);
     else close(output[0]);
     if (peer >= 0) close(peer);
+    if (handoff || crash) {
+        /* Same observable state as an agent crash: both owners keep serving
+         * and the journal still names them for adoption by the next start. */
+        assert(crash ? WIFSIGNALED(status) : WIFEXITED(status) && !WEXITSTATUS(status));
+        FILE *j = fopen(state, "r");
+        assert(j);
+        int rows = 0;
+        while (fgets(row_buf, sizeof(row_buf), j)) {
+            int jp = 0;
+            if (row_buf[0] == '#') continue;
+            const char *at = strstr(row_buf, " pid=");
+            assert(at && sscanf(at, " pid=%d", &jp) == 1);
+            /* handoff-partial: row 1 is a hostapd the journal does not name yet */
+            assert(jp == (partial && rows ? 0 : children[rows]));
+            rows++;
+        }
+        fclose(j);
+        assert(rows == 2);
+        for (int i = 0; i < 2; i++) {
+            if (partial && i) {
+                /* No adopter would ever know this one: it must have been stopped. */
+                assert(waitpid(children[i], NULL, WNOHANG) == children[i] || kill(children[i], 0) < 0);
+                assert(access(sockets[i], F_OK) < 0 && access(pids[i], F_OK) < 0);
+                continue;
+            }
+            assert(kill(children[i], 0) == 0 && access(pids[i], F_OK) == 0);
+            assert(vap_pidfile_matches(pids[i], children[i], 0));
+            assert(vap_ctrl_owner(dir, strrchr(sockets[i], '/') + 1, children[i],
+                                  own_now_ms() + 250) == 1);
+            kill(children[i], SIGTERM);
+            assert(waitpid(children[i], NULL, 0) == children[i]);
+            unlink(sockets[i]);
+            unlink(pids[i]);
+        }
+        unlink(log);
+        assert(unlink(state) == 0);
+        char netifd[128];
+        snprintf(netifd, sizeof(netifd), "%s/netifd.json", dir);
+        assert(unlink(netifd) == 0 && rmdir(dir) == 0);
+        puts(partial ? "restart handoff stops a hostapd the journal does not name and keeps the journaled one"
+           : crash ? "SIGKILL leaves both BSS owners serving with their journal rows intact"
+                   : "restart (USR1 then TERM) hands off both BSS owners with their journal rows intact");
+        return 0;
+    }
     int foreign_path_survived = !rebound || access(sockets[1], F_OK) == 0;
     long new_owner = 0;
     if (replaced) {

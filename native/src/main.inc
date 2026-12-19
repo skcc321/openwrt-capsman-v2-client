@@ -712,10 +712,41 @@ static void usage(const char *p)
         p);
 }
 
+/* The init script's explicit restart sends SIGUSR1 immediately before the
+ * stop. The intent counts only when the TERM that follows it arrives within a
+ * short window, so a restart that never reaches its stop cannot turn a later
+ * plain stop into a handoff. Both instants are taken in the handlers, not
+ * when the main thread finishes unwinding. */
+#define CAP_HANDOFF_WINDOW_S 10
+
+/* Monotonic seconds, offset by one so 0 means "never". */
+static long cap_mono_s(void)
+{
+    struct timespec ts;
+    return clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? (long)ts.tv_sec + 1 : 0;
+}
+
 static void cap_request_stop(int sig)
 {
     (void)sig;
+    int saved = errno;
+    if (!g_term_at) g_term_at = (sig_atomic_t)cap_mono_s();
     g_stopping = 1;
+    errno = saved;
+}
+
+static void cap_request_handoff(int sig)
+{
+    (void)sig;
+    int saved = errno;
+    g_handoff_at = (sig_atomic_t)cap_mono_s();
+    errno = saved;
+}
+
+static int cap_handoff_valid(long handoff_at, long term_at)
+{
+    return handoff_at > 0 && term_at >= handoff_at &&
+           term_at - handoff_at <= CAP_HANDOFF_WINDOW_S;
 }
 
 /* Check the flag and enter backoff atomically with respect to SIGTERM. */
@@ -974,6 +1005,10 @@ int main(int argc, char **argv)
     struct sigaction stop = { .sa_handler = cap_request_stop };
     sigemptyset(&stop.sa_mask);
     if (sigaction(SIGTERM, &stop, NULL) < 0) return 1;
+    struct sigaction handoff = { .sa_handler = cap_request_handoff,
+                                 .sa_flags = SA_RESTART };
+    sigemptyset(&handoff.sa_mask);
+    if (sigaction(SIGUSR1, &handoff, NULL) < 0) return 1;
     if (c.nradios == 0) resolve_phy_macs(&c);
     if (c.nradios == 0) {
         fprintf(stderr, "no valid radio MACs\n");
@@ -998,6 +1033,16 @@ int main(int argc, char **argv)
         else
             fprintf(stderr, "reconnect in %ds\n", delay);
         cap_reconnect_pause(delay);
+    }
+    if (cap_handoff_valid(g_handoff_at, g_term_at)) {
+        /* Explicit restart, not a stop: the next instance adopts every
+         * journaled hostapd after the same pidfile, executable and
+         * control-socket checks as after a crash, so leave those serving (the
+         * relay pauses until the next instance rebinds it). A hostapd the journal does not name yet,
+         * e.g. one still starting, has no adopter and is stopped. */
+        fprintf(stderr, "capagent: restart handoff, leaving journaled hostapd running\n");
+        int failed = vap_release_journaled_hostapds() < 0;
+        return own_save() < 0 || failed;
     }
     /* vap_collect_adopted() decides per row from the netifd view, which can
      * be stale (a legacy session does not refresh it periodically): look again right before

@@ -265,6 +265,10 @@ static void put32(uint8_t *p, uint32_t v) { p[0]=v>>24; p[1]=v>>16; p[2]=v>>8; p
 
 /* SIGTERM only requests a stop; cleanup runs on the main thread. */
 static volatile sig_atomic_t g_stopping;
+/* Monotonic seconds (see cap_mono_s) of the last SIGUSR1 (explicit restart)
+ * and of the first SIGTERM, or 0. */
+static volatile sig_atomic_t g_handoff_at;
+static volatile sig_atomic_t g_term_at;
 
 /* ---- modules (included in dependency order) ------------------------- */
 #include "src/util.inc"   /* TLV/hex/sysfs helpers, join/NEWPHY builders */

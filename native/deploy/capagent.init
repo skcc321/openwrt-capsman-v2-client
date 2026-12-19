@@ -93,3 +93,17 @@ reload_service() {
 	# Use an explicit restart to apply changes to the service configuration.
 	:
 }
+
+restart() {
+	# An explicit restart is a handoff, a plain stop is a release: tell the
+	# agent (SIGUSR1, ahead of the TERM below) to leave its journaled hostapd
+	# serving for the next instance to adopt. Use stop + start after changing
+	# VAP_STATE or the radio set. The signal is best effort: if it is lost,
+	# or lands before the agent installs its handler, the outcome is a plain
+	# stop or a crash-style respawn, never an unadopted release.
+	procd_send_signal "$(basename "${basescript:-$initscript}")" instance1 USR1 2>/dev/null
+	trap '' TERM
+	stop "$@"
+	trap - TERM
+	start "$@"
+}
