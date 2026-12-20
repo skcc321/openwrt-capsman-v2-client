@@ -172,6 +172,50 @@ start_service() {
 	start_instance "" "${RUN_TAG:-}" 0 "$@"
 }
 
+EXTRA_COMMANDS="retire"
+EXTRA_HELP="	retire	Delete the Wi-Fi netdevs capagent created (service stopped; package removal)"
+
+# Stopping keeps created netdevs so a restart can replay them.  Package
+# removal calls this after the stop: the agent itself deletes only the netdevs
+# its journal proves it created, never a netifd-owned or adopted one.
+# True while any process executes the capagent binary.  pidof would also match
+# this very rc.common script, whose name is the same.
+cap_running() {
+	local p
+	for p in /proc/[0-9]*; do
+		[ "$(readlink "$p/exe" 2>/dev/null)" = "$PROG" ] && return 0
+	done
+	return 1
+}
+
+retire() {
+	local tag identity rest rc=0 n=0
+	[ -x "$PROG" ] || return 0
+	[ -f "$CONF" ] && . "$CONF"
+	# procd stops asynchronously; give the agent its own shutdown window
+	# (term_timeout is 10 s) before refusing to touch live state.
+	while cap_running && [ "$n" -lt 15 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	if cap_running; then
+		logger -t capagent "retire refused: capagent is still running"
+		return 1
+	fi
+	set -- --retire-owned
+	[ -n "${WIRELESS_OWNER:-}" ] && set -- "$@" --wireless-owner "${WIRELESS_OWNER}"
+	if [ -s "$MULTI_CONF" ] &&
+		grep -qE '^[[:space:]]*[^#[:space:]]' "$MULTI_CONF"; then
+		while read -r tag identity rest; do
+			case "$tag" in ''|\#*) continue ;; esac
+			"$PROG" "$@" --vap-state "/var/run/caps$tag.state" </dev/null || rc=1
+		done <"$MULTI_CONF"
+		return $rc
+	fi
+	[ -n "${VAP_STATE:-}" ] && set -- "$@" --vap-state "${VAP_STATE}"
+	"$PROG" "$@"
+}
+
 service_triggers() {
 	procd_add_reload_trigger "network"
 

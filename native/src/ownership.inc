@@ -1937,6 +1937,55 @@ static void own_inspect(struct cfg *c)
     own_probe(1);
 }
 
+/* Package removal, after the agent has stopped: SIGTERM keeps created netdevs
+ * so a restart can replay them.  Retire only what the journal proves capagent
+ * created and nothing else uses: no netifd claim, same ifindex, no live
+ * hostapd.  Adopted rows and foreign names are never touched. */
+static int own_retire_created(const struct cfg *c)
+{
+    int failed = 0;
+
+    if (g_own_probe_state != OWN_PROBE_OK || own_forced_readonly(c)) {
+        fprintf(stderr, "capagent: cannot prove netdev ownership, "
+                "leaving interfaces\n");
+        return 1;
+    }
+    for (int i = 0; i < OWN_MAX; i++) {
+        struct own_entry *e = &g_own[i];
+        int live;
+
+        if (!e->used || e->owner != OWN_CAPAGENT || !e->created)
+            continue;
+        live = read_sysfs_int(e->ifname, "ifindex");
+        if (live > 0 &&
+            (live != e->ifindex || own_nd_has(e->ifname, NULL, 0) ||
+             (e->pid > 0 && own_pid_alive(e->pid)) ||
+             own_hostapd_pid(e->ifname) > 0)) {
+            fprintf(stderr, "capagent: not removing %s: ownership or "
+                    "shutdown not proven\n", e->ifname);
+            failed = 1;
+            continue;
+        }
+        if (live > 0) {
+            int rc = vap_netdev_del(live);
+            printf("own: %s: delete netdev ifindex=%d rc=%d (package removal)\n",
+                   e->ifname, live, rc);
+            if (read_sysfs_int(e->ifname, "ifindex") > 0) {
+                failed = 1;
+                continue;
+            }
+        }
+        own_unmirror(e);
+        own_files_remove(e->ifname);
+        own_free(e);
+    }
+    fflush(stdout);
+    /* An unreadable or empty journal proves nothing: leave it untouched. */
+    if (g_own_dirty && own_save() < 0)
+        failed = 1;
+    return failed;
+}
+
 /* Session-start policy refresh: probe netifd, reconcile its rows into the
  * table, and persist.  Called from wl_classify() before every session. */
 static void own_policy_refresh(void)

@@ -613,6 +613,70 @@ static void test_reload_recreate(void)
     check(g_starts == before_s + 1, "hostapd restarted on crash");
 }
 
+static void test_package_removal_retires_created_netdevs(void)
+{
+    int idx;
+    printf("-- package removal retires only proven CAP-created netdevs --\n");
+    set_nd("{}");
+    reset_all();
+    idx = claim_start(&T, 0, 0, "phy0-ap0");
+    check(idx > 0 && entry_owner(0) == OWN_CAPAGENT && g_own[0].created,
+          "CAP-created row exists");
+    own_probe(1);
+
+    /* the hostapd was not stopped: nothing may be removed */
+    check(own_retire_created(&T) != 0 && g_deleted == 0 && fake_find("phy0-ap0"),
+          "live hostapd: netdev kept, failure reported");
+
+    /* the row lost its pid, but the phy's hostapd still runs */
+    g_own[0].pid = 0;
+    check(own_retire_created(&T) != 0 && g_deleted == 0 && fake_find("phy0-ap0"),
+          "live phy hostapd without a row pid: netdev kept");
+
+    g_pid_alive[g_test_phy_pid] = 0;
+    g_test_phy_pid = 0;
+    /* netifd now claims the name: never ours to delete */
+    set_nd("{\"radio0\":{\"up\":true,\"interfaces\":["
+           "{\"section\":\"s0\",\"ifname\":\"phy0-ap0\"}]}}");
+    own_probe(1);
+    g_own[0].owner = OWN_CAPAGENT;
+    check(own_retire_created(&T) != 0 && g_deleted == 0 && fake_find("phy0-ap0"),
+          "netifd claim: netdev kept");
+
+    set_nd("{}");
+    check(own_probe(1) == OWN_PROBE_OK, "netifd probe usable again");
+    check(fake_find("phy0-ap0") && g_own[0].used, "fixture intact before ifindex check");
+    g_net[0].ifindex += 100;             /* name reused by another netdev */
+    check(own_retire_created(&T) != 0 && g_deleted == 0,
+          "ifindex mismatch: netdev kept");
+    g_net[0].ifindex -= 100;
+
+    g_own_probe_state = OWN_PROBE_UNKNOWN;
+    check(own_retire_created(&T) != 0 && g_deleted == 0,
+          "unproven netifd state: netdev kept");
+
+    own_probe(1);
+    T.wireless_mode = 1;
+    check(own_retire_created(&T) != 0 && g_deleted == 0,
+          "forced legacy: netdev kept");
+    T.wireless_mode = -1;
+
+    /* an adopted (not created) row and a foreign netdev stay put */
+    fake_add("adopted0");
+    fake_add("foreign0");
+    g_own[1].used = 1;
+    g_own[1].owner = OWN_CAPAGENT;
+    g_own[1].created = 0;
+    g_own[1].port = 0x0101;
+    snprintf(g_own[1].ifname, sizeof(g_own[1].ifname), "adopted0");
+    g_own[1].ifindex = fake_find("adopted0")->ifindex;
+    check(own_retire_created(&T) == 0, "proven created netdev retired");
+    check(g_deleted == 1 && !fake_find("phy0-ap0") &&
+          fake_find("adopted0") && fake_find("foreign0"),
+          "only the created netdev was deleted");
+    check(!g_own[0].used && g_own[1].used, "created row dropped, adopted kept");
+}
+
 int main(void)
 {
     char dir[256];
@@ -642,6 +706,7 @@ int main(void)
     test_busy_and_stale();
     test_netifd_readonly_and_forced();
     test_reload_recreate();
+    test_package_removal_retires_created_netdevs();
 
     if (failures) {
         printf("%d FAILURE(S)\n", failures);
