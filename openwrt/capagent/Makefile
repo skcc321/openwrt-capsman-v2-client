@@ -29,7 +29,7 @@ define Package/capagent
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Native MikroTik CAPsMAN v2 CAP
-  DEPENDS:=+libc
+  DEPENDS:=+libc +iw
   URL:=https://github.com/DarkNikGr/openwrt-capsman-v2-client
 endef
 
