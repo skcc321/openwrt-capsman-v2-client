@@ -106,6 +106,9 @@ start_instance() {
 	[ "${LOCAL_OWE:-}" = no ] && envs="$envs CAPAGENT_LOCAL_OWE=0"
 	[ "${KEEP_SEC:-no}" = yes ] && envs="$envs CAPAGENT_KEEP_SEC=1"
 	[ -n "$envs" ] && procd_set_param env $envs
+	# Let procd notice a changed executable when the instance is re-registered
+	# (for example by apk after an upgrade).
+	procd_set_param file "$PROG"
 	# Infinite respawn: 3600/5 with retry=0 means "no crash-loop limit".
 	procd_set_param respawn 3600 5 0
 	procd_set_param term_timeout 10
