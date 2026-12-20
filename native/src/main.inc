@@ -700,6 +700,8 @@ static void usage(const char *p)
         "  --wireless-owner auto|own|legacy\n"
         "                               override the ownership policy (tests only)\n"
         "  --check-wireless             print the ownership decision and exit\n"
+        "  --retire-owned               after a stop, delete the netdevs the journal\n"
+        "                               proves we created, then exit (package removal)\n"
         "  --no-vap-teardown            keep our netdev/hostapd on 0x600c\n"
         "  --selftest-policy            run the ownership-policy checks and exit\n"
         "  --lab-ap IFACE               lab only: bring up a minimal AP on IFACE\n"
@@ -766,7 +768,7 @@ int main(int argc, char **argv)
            OPT_EXTCTRL, OPT_STATE, OPT_FOURWAY, OPT_M1RETRY,
            OPT_MLME, OPT_MLME_PORT,
            OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
-           OPT_CHECKWL, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
+           OPT_CHECKWL, OPT_RETIRE, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
            OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN };
     static struct option opts[] = {
         {"manager", required_argument, 0, 'm'},
@@ -817,6 +819,7 @@ int main(int argc, char **argv)
         {"no-vap-teardown", no_argument, 0, OPT_NOTEARDOWN},
         {"selftest-policy", no_argument, 0, OPT_POLICYTEST},
         {"check-wireless", no_argument, 0, OPT_CHECKWL},
+        {"retire-owned", no_argument, 0, OPT_RETIRE},
         {"vap-auto", no_argument, 0, OPT_VAPAUTO},
         {"no-vap-auto", no_argument, 0, OPT_NOVAPAUTO},
         {"lab-ap", required_argument, 0, OPT_LAB_AP},
@@ -830,7 +833,7 @@ int main(int argc, char **argv)
         {0,0,0,0}
     };
     int o;
-    int check_wireless = 0;
+    int check_wireless = 0, retire_owned = 0;
     while ((o = getopt_long(argc, argv, "m:p:c:k:i:a:hV", opts, NULL)) != -1) {
         switch (o) {
         case 'm': c.manager = optarg; break;
@@ -902,6 +905,7 @@ int main(int argc, char **argv)
         case OPT_NOTEARDOWN: c.vap_teardown = 0; break;
         case OPT_POLICYTEST: return wl_selftest();
         case OPT_CHECKWL: check_wireless = 1; break;
+        case OPT_RETIRE: retire_owned = 1; break;
         case OPT_PHYS: {
             char *tmp = strdup(optarg), *save = NULL, *tok;
             int i = 0;
@@ -942,6 +946,11 @@ int main(int argc, char **argv)
         own_inspect(&c);
         wl_report_ubus(&c);
         return 0;
+    }
+    if (retire_owned) {
+        /* One-shot for package removal; the stopped agent is not running. */
+        own_inspect(&c);
+        return own_retire_created(&c);
     }
     if (c.crypto_selftest) return dc_selftest();
     if (c.selftest_pmap) {
