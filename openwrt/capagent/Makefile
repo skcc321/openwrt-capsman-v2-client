@@ -47,6 +47,13 @@ define Package/capagent/conffiles
 /etc/cap/capagent.conf
 endef
 
+# Runs after the default prerm; stop again so retire never depends on that order.
+define Package/capagent/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || [ "$${PKG_UPGRADE}" = 1 ] || { /etc/init.d/capagent stop; /etc/init.d/capagent retire; } || true
+exit 0
+endef
+
 define Package/capagent/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(CAPAGENT_BIN) $(1)/usr/sbin/capagent
