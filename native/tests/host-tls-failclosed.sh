@@ -25,6 +25,10 @@ leaf() { # leaf CA NAME CN [openssl x509 args]
     leaf goodca mgr-expired expired.example -not_before 20200101000000Z -not_after 20200201000000Z
     leaf goodca cap-client cap1-deadbeef -days 365         # an enrolled CAP certificate from the same CA
     leaf goodca cap-expired cap1-expired -not_before 20200101000000Z -not_after 20200201000000Z
+    # RouterOS-style PKI: CA "WiFi-CAPsMAN-CA-<id>", manager "WiFi-CAPsMAN-<id>", CAP certificates "<identity>-<rand>".
+    pki roca WiFi-CAPsMAN-CA-0123456789AB
+    leaf roca ro-mgr WiFi-CAPsMAN-0123456789AB -days 365
+    leaf roca ro-cap vcap1-5a83acaa -days 365
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout selfsigned.key -out selfsigned.pem -days 365 -subj "/CN=Good-Manager" 2>/dev/null
 }
 CASES=0; BAD=0
@@ -35,7 +39,7 @@ run_case() {
     while [ "$1" != -- ]; do srv+=("$1"); shift; done; shift; ag=("$@")
     rm -rf "d-$name"; mkdir -p "d-$name"; chmod 700 "d-$name"
     [ -n "${NOCLIENT:-}" ] || { cp "${CLIENT:-cap-client}.pem" "d-$name/client.pem"; cp "${CLIENT:-cap-client}.key" "d-$name/client.key"; }
-    case ${CA:-good} in good) cp goodca.pem "d-$name/ca.pem";; none) ;; corrupt) sed '3s/./X/;4s/./Y/;5s/./Z/' goodca.pem > "d-$name/ca.pem";;
+    case ${CA:-good} in good) cp "${CA_FILE:-goodca.pem}" "d-$name/ca.pem";; none) ;; corrupt) sed '3s/./X/;4s/./Y/;5s/./Z/' goodca.pem > "d-$name/ca.pem";;
         empty) : > "d-$name/ca.pem";; esac
     local before; before=$(sha256sum "d-$name/ca.pem" 2>/dev/null | cut -c1-16)
     python3 -W ignore -I "$HERE/tls_rogue_manager.py" --bind 127.0.0.1 --port "$PORT" --seconds 9 "${srv[@]}" > "d-$name/rogue.log" 2>&1 &
@@ -82,5 +86,17 @@ NOCLIENT=1 CA=corrupt run_case firstboot-corrupt-ca "joined=no fallback_enrol=no
 NOCLIENT=1 CA=empty run_case firstboot-empty-ca "joined=no fallback_enrol=no ca_replaced=no" "${ROGUE[@]}" --
 # Explicit opt-in keeps the documented CA-rotation path working.
 run_case rotation-opt-in     "joined=yes fallback_enrol=yes ca_replaced=yes" "${ROGUE[@]}" -- --allow-ca-rotation
+# Manager identity (audit F3): with no CN pin configured, the pin is derived from the pinned CA's subject
+# (CA "X-CA-Y" -> manager "X-Y"), so a CAP certificate from the same CA is not accepted as the manager.
+export CA_FILE=roca.pem
+IDENT=(--no-enroll)
+WANTLOG=$REF run_case ident-cap-cert-as-manager "joined=no fallback_enrol=no ca_replaced=no" --cert ro-cap.pem --key ro-cap.key "${T12[@]}" -- "${IDENT[@]}"
+# Default path (enrolment allowed): the wrong CN must neither join nor trigger a fallback enrolment or replace ca.pem.
+WANTLOG='manager certificate does not verify' run_case ident-cap-cert-enrol-allowed "joined=no fallback_enrol=no ca_replaced=no" --cert ro-cap.pem --key ro-cap.key "${T12[@]}" --enrol-ca evilca.pem --enrol-key evilca.key --
+WANTLOG='manager CN pinned to WiFi-CAPsMAN-0123456789AB' run_case ident-real-manager-joins "joined=yes fallback_enrol=no ca_replaced=no" --cert ro-mgr.pem --key ro-mgr.key "${T12[@]}" -- "${IDENT[@]}"
+# An explicit pin still wins over the derived one.
+run_case ident-explicit-pin-wins "joined=yes fallback_enrol=no ca_replaced=no" --cert ro-cap.pem --key ro-cap.key "${T12[@]}" -- "${IDENT[@]}" --caps-man-certificate-common-names vcap1-5a83acaa
+# A CA whose name does not follow the RouterOS scheme has nothing to derive from: chain-only, announced in the log.
+CA_FILE=goodca.pem WANTLOG='manager identity not pinned' run_case ident-unpinned-ca-warns "joined=yes fallback_enrol=no ca_replaced=no" --cert mgr-anycn.pem --key mgr-anycn.key "${T12[@]}" -- "${IDENT[@]}"
 echo "SUMMARY cases=$CASES mismatches=$BAD workdir=$W"
 [ "$BAD" -eq 0 ]

@@ -447,6 +447,10 @@ while it is set, any host answering on the manager address can replace the pinne
 CA. Re-enrolment of an expired certificate and `--enroll` verify the manager against
 the saved `ca.pem` too; only a first boot without any `ca.pem` enrols unverified. A
 duplicate-CN rejection from the manager triggers a retry with a fresh CN.
+The manager's certificate CN is pinned too: unless `--caps-man-certificate-common-names` is
+given, it is derived from the pinned CA (`WiFi-CAPsMAN-CA-<id>` becomes `WiFi-CAPsMAN-<id>`), so a CAP
+certificate issued by the same CA is not accepted as the manager. A CA named otherwise logs
+`manager identity not pinned` and stays chain-only until the option is set.
 Retries are spaced (5 s doubling to 60 s), never a busy loop, and every step
 logs a `cert:` line.
 

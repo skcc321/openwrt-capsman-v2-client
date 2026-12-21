@@ -152,6 +152,30 @@ static int net_connect_timeout(mbedtls_net_context *fd, const char *host,
     return -1;
 }
 
+/* Default manager identity (audit F3).  Without --caps-man-certificate-common-names
+ * only the chain was checked, so any certificate the manager CA issued (including
+ * a CAP's own client certificate) was accepted as the manager.  RouterOS names its
+ * CAPsMAN CA "<prefix>-CA-<id>" and the manager certificate "<prefix>-<id>"; derive
+ * the manager CN from the pinned CA's subject.  Returns 0 and fills out[], or -1
+ * when the CA does not follow that scheme (the caller then stays chain-only). */
+static int default_manager_cn(const mbedtls_x509_crt *ca, char *out, size_t n)
+{
+    const mbedtls_x509_name *nm;
+    for (nm = &ca->subject; nm; nm = nm->next) {
+        if (MBEDTLS_OID_CMP(MBEDTLS_OID_AT_CN, &nm->oid) != 0) continue;
+        char cn[128];
+        size_t l = nm->val.len;
+        if (l >= sizeof(cn)) return -1;
+        memcpy(cn, nm->val.p, l);
+        cn[l] = 0;
+        char *m = strstr(cn, "-CA-");
+        if (!m) return -1;
+        int w = snprintf(out, n, "%.*s-%s", (int)(m - cn), cn, m + 4);
+        return w > 0 && (size_t)w < n && m != cn && m[4] ? 0 : -1;
+    }
+    return -1;
+}
+
 static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
                        mbedtls_ssl_config *conf, mbedtls_entropy_context *ent,
                        mbedtls_ctr_drbg_context *ctr, mbedtls_x509_crt *crt,
@@ -268,13 +292,22 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
         fprintf(stderr, "ssl_setup: %s\n", err);
         return -1;
     }
+    char dcn[128];
     if (verify && c->manager_cn && *c->manager_cn) {
         char cn[128];
         snprintf(cn, sizeof(cn), "%s", c->manager_cn);
         char *comma = strchr(cn, ',');
         if (comma) *comma = 0;
         mbedtls_ssl_set_hostname(ssl, cn);
+    } else if (verify && default_manager_cn(&g_ca, dcn, sizeof(dcn)) == 0) {
+        printf("tls: manager CN pinned to %s (derived from %s)\n", dcn, c->ca_cert);
+        fflush(stdout);
+        mbedtls_ssl_set_hostname(ssl, dcn);    /* derived from the pinned CA */
     } else if (verify) {
+        fprintf(stderr, "tls: manager identity not pinned (CA subject CN is not "
+                        "<prefix>-CA-<id>): any certificate from %s is accepted "
+                        "as the manager; set --caps-man-certificate-common-names\n",
+                c->ca_cert);
         mbedtls_ssl_set_hostname(ssl, NULL);   /* chain check only */
     } else {
         mbedtls_ssl_set_hostname(ssl, c->manager);
