@@ -153,7 +153,7 @@ static int net_connect_timeout(mbedtls_net_context *fd, const char *host,
 }
 
 /* Management-channel suites: forward-secret ECDHE with an AEAD only (no CBC, no static-RSA key exchange). The mbedTLS
- * default preset offers ~100 suites. RouterOS 7.25.1 picks ECDHE-ECDSA-AES256-GCM-SHA384. Must stay zero-terminated and outlive the
+ * default preset offers 104 suites. RouterOS 7.25.1 picks ECDHE-ECDSA-AES256-GCM-SHA384. Must stay zero-terminated and outlive the
  * ssl_config; entries the linked mbedTLS was built without are skipped by the library. */
 static const int k_tls_ciphersuites[] = {
     MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
