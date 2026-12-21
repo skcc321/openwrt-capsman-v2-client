@@ -459,9 +459,19 @@ static void vap_phy_bss(FILE *f, const char *kw, const struct own_entry *e,
         rp.beacon_prot = 1;
     if (rp.ft) {
         uint8_t md[2];
-        if (rsn_mde_mdid(ie, il, md))
+        if (rsn_mde_mdid(ie, il, md)) {
             snprintf(rp.mdid, sizeof(rp.mdid), "%02x%02x", md[0], md[1]);
-        else
+            if (!rsn_ft_written(&rp))
+                printf("vap: %s: FT AKM with external_rsn_auth is refused by "
+                       "wpad; using the non-FT AKM (%s), 802.11r disabled "
+                       "(set ft=no on the manager)\n",
+                       e->ifname, rp.key_mgmt_base);
+            else if (!rp.local_owe)
+                printf("vap: %s: FT-only AKM (%s) with external_rsn_auth is "
+                       "refused by wpad and the BSS will not start; add a "
+                       "plain AKM or set ft=no on the manager\n",
+                       e->ifname, rp.key_mgmt);
+        } else
             printf("vap: %s has an FT AKM but no Mobility Domain element; "
                    "falling back to the non-FT AKM\n", e->ifname);
         fflush(stdout);

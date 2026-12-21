@@ -448,6 +448,18 @@ static const uint8_t ie_ft_psk_mde[] = {
     0x36, 0x03, 0xa1, 0xb2, 0x01,                   /* MDE: MDID a1b2 */
 };
 
+/* What CHR 7.25.1 sends for wpa2-psk with ft=yes: PSK + FT-PSK + MDE. */
+static const uint8_t ie_psk_ft_mde[] = {
+    0x30, 0x18,
+    0x01, 0x00,
+    0x00, 0x0f, 0xac, 0x04,
+    0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
+    0x02, 0x00, 0x00, 0x0f, 0xac, 0x02,             /* AKM 2 = PSK */
+              0x00, 0x0f, 0xac, 0x04,               /* AKM 4 = FT-PSK */
+    0x00, 0x00,
+    0x36, 0x03, 0xa1, 0xb2, 0x01,                   /* MDE: MDID a1b2 */
+};
+
 /* FT-802.1X (AKM 3), same MDE. */
 static const uint8_t ie_ft_eap_mde[] = {
     0x30, 0x14,
@@ -475,10 +487,13 @@ static void case_ft(void)
     assert(rsn_mde_mdid(ie_ft_psk_mde, sizeof(ie_ft_psk_mde), md) == 1);
     snprintf(rp.mdid, sizeof(rp.mdid), "%02x%02x", md[0], md[1]);
     rsn_conf_write(conf, sizeof(conf), &rp);
+    /* FT-PSK alone (no plain AKM to fall back to) is kept as is. */
+    /* Known-refused by wpad together with external_rsn_auth (logged in
+     * phy.inc); pinned here so a change is deliberate. */
     expect_line(conf, "wpa_key_mgmt=FT-PSK");
+    expect_line(conf, "external_rsn_auth=1");
     expect_line(conf, "mobility_domain=a1b2");
     expect_line(conf, "ft_over_ds=1");
-    expect_line(conf, "external_rsn_auth=1");
 
     conf_of(ie_ft_eap_mde, sizeof(ie_ft_eap_mde), 1, &ri, &rp, conf,
             sizeof(conf));
@@ -493,6 +508,31 @@ static void case_ft(void)
     assert(rp.ft == 1 && rp.key_mgmt_base[0] == 0);
     assert(strcmp(rp.key_mgmt, "FT-PSK") == 0);
     assert(rsn_mde_mdid(ie_ft, sizeof(ie_ft), md) == 0);
+}
+
+/* The patched wpad refuses external_rsn_auth together with FT-PSK/mobility
+ * _domain (BSS never starts), so a manager FT profile with a plain AKM beside
+ * it must degrade to that plain AKM and write no FT lines. */
+static void case_ft_external_fallback(void)
+{
+    struct rsn_info ri;
+    struct rsn_policy rp;
+    char conf[320];
+    uint8_t md[2];
+
+    conf_of(ie_psk_ft_mde, sizeof(ie_psk_ft_mde), 1, &ri, &rp, conf,
+            sizeof(conf));
+    assert(ri.valid && ri.akm_psk && ri.akm_ft_psk);
+    assert(rp.ft == 1 && !rp.local_owe);
+    assert(rsn_mde_mdid(ie_psk_ft_mde, sizeof(ie_psk_ft_mde), md) == 1);
+    snprintf(rp.mdid, sizeof(rp.mdid), "%02x%02x", md[0], md[1]);
+    rsn_conf_write(conf, sizeof(conf), &rp);
+    expect_line(conf, "wpa_key_mgmt=WPA-PSK");
+    expect_line(conf, "external_rsn_auth=1");
+    expect_absent(conf, "FT-PSK");
+    expect_absent(conf, "mobility_domain");
+    expect_absent(conf, "ft_over_ds");
+    assert(!rsn_ft_written(&rp));
 }
 
 /* 802.1X is split-MAC too: the manager terminates EAP against RADIUS, so the
@@ -682,6 +722,7 @@ int main(void)
     case_psk256();
     case_eap();
     case_ft();
+    case_ft_external_fallback();
     case_unsupported();
     case_blob();
     case_beacon_prot();

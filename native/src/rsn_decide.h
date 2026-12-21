@@ -214,8 +214,9 @@ static void rsn_policy_from_ie(const struct rsn_info *ri, int sae_override,
     if (have_sae && ri->akm_owe)
         rsn_key_mgmt_add(p->key_mgmt, sizeof(p->key_mgmt), &len, "OWE");
     /* Plain (non-FT) view of the same set: used when the manager advertises
-     * FT but no Mobility Domain element, because hostapd refuses FT without
-     * mobility_domain and the BSS would not start at all. */
+     * FT but no Mobility Domain element (hostapd refuses FT without
+     * mobility_domain), or when external_rsn_auth is in use (wpad refuses it
+     * with an FT AKM); the BSS would not start at all otherwise. */
     memcpy(p->key_mgmt_base, p->key_mgmt, sizeof(p->key_mgmt_base));
     if (have_ft) {
         if (ri->akm_ft_eap)
@@ -234,6 +235,15 @@ static void rsn_policy_from_ie(const struct rsn_info *ri, int sae_override,
     p->sae_pwe = (have_sae && ri->akm_sae) ? 2 : 0;
 }
 
+/* FT AKM + mobility_domain are written only when hostapd owns the exchange
+ * (local OWE, no external_rsn_auth) or when there is no plain AKM to fall
+ * back to.  Otherwise the patched wpad refuses the config (BSS never starts)
+ * and the plain AKM is used instead. */
+static int rsn_ft_written(const struct rsn_policy *p)
+{
+    return p->ft && p->mdid[0] && (p->local_owe || !p->key_mgmt_base[0]);
+}
+
 /* Write the RSN block of a hostapd config into out.  Byte-for-byte what the
  * deployed per-phy path emits today (same lines, same order).  The caller
  * appends external_rsn_sae=1 (only when the binary has it) and
@@ -242,6 +252,7 @@ static void rsn_policy_from_ie(const struct rsn_info *ri, int sae_override,
 static size_t rsn_conf_write(char *out, size_t n, const struct rsn_policy *p)
 {
     int r;
+    int use_ft = rsn_ft_written(p);
     if (!n) return 0;
     if (!p->wpa) {
         r = snprintf(out, n, "wpa=0\n");
@@ -257,7 +268,7 @@ static size_t rsn_conf_write(char *out, size_t n, const struct rsn_policy *p)
                      "%s"
                      "%s"
                      "%s",
-                     (p->ft && p->mdid[0]) ? p->key_mgmt :
+                     use_ft ? p->key_mgmt :
                          (p->key_mgmt_base[0] ? p->key_mgmt_base
                                              : p->key_mgmt),
                      p->ieee80211w,
@@ -268,7 +279,7 @@ static size_t rsn_conf_write(char *out, size_t n, const struct rsn_policy *p)
                      p->beacon_prot ? "beacon_prot=1\n" : "");
     }
     if (r < 0) return 0;
-    if (p->wpa && p->ft && p->mdid[0]) {
+    if (p->wpa && use_ft) {
         int r2 = snprintf(out + r, n - (size_t)r,
                           "mobility_domain=%s\nft_over_ds=1\n", p->mdid);
         if (r2 > 0) r += r2;
