@@ -526,13 +526,19 @@ Network configuration and interface events do not restart capagent. It
 rediscovers the manager on its normal reconnect schedule if the session is
 lost. `/etc/init.d/capagent reload` leaves the running service unchanged; use
 `/etc/init.d/capagent restart` to apply changes to `capagent.conf` or
-`identities.conf`. An explicit `restart` of a single-identity install hands the journaled
+`identities.conf` (see the handoff caveat below). An explicit `restart` of a single-identity install hands the journaled
 CAP-owned hostapd processes to the next instance: the init script sends
 `SIGUSR1` just before the stop, and the new instance adopts them as after a
 crash. The Auth/Assoc relay (and datachan, if enabled) pauses until the new
 instance rejoins. A plain `stop`, a shutdown, a multi-identity
-restart, or a `SIGTERM` not preceded by that signal still stops them; use
-`stop` then `start` after changing `VAP_STATE` or the radio set.
+restart, or a `SIGTERM` not preceded by that signal still stops them.
+Adopted hostapd processes keep the settings they were started with: the
+replay check compares only the manager's start body, channel, VLAN and BSSID.
+After changing `COUNTRY`, `LOCAL_OWE`, `KEEP_SEC`, `VAP_MTU`, the datapath
+bridge or relay options, `RUN_TAG`, the ext-auth/control directories,
+`VAP_STATE` or the radio set, use `stop` then `start` (a restart would keep
+the old hostapd, and after a path change would leave it unmanaged). A package
+upgrade restarts through procd and releases the hostapds like a plain stop.
 
 `APPLY=yes` only acts when the manager sends an optional `0x77` configuration
 tree; stock RouterOS 7.25.1 does not. The SSID/RSN in `0x6016` is received and
