@@ -158,10 +158,15 @@ static int run_once(struct cfg *c)
             /* Fail closed: a manager that does not verify against the pinned
              * CA is not trusted, and enrolling with it would let it replace
              * ca.pem.  Rotation is an explicit, opt-in decision. */
-            fprintf(stderr, "cert: manager certificate does not verify with "
-                            "%s; refusing to join or re-enrol (use "
-                            "--allow-ca-rotation to trust a new manager CA)\n",
-                    c->ca_cert ? c->ca_cert : "-");
+            if (verify_failed == 2)     /* clock problem, not a CA change */
+                fprintf(stderr, "cert: refusing to join or re-enrol until "
+                                "the certificate validity period matches "
+                                "the CAP clock\n");
+            else
+                fprintf(stderr, "cert: manager certificate does not verify "
+                                "with %s; refusing to join or re-enrol (use "
+                                "--allow-ca-rotation to trust a new manager "
+                                "CA)\n", c->ca_cert ? c->ca_cert : "-");
             g_cert_fail_streak++;
             goto out;
         }

@@ -23,6 +23,9 @@ leaf() { # leaf CA NAME CN [openssl x509 args]
     leaf goodca mgr-good Good-Manager -days 365
     leaf goodca mgr-anycn any-host.example -days 365
     leaf goodca mgr-expired expired.example -not_before 20200101000000Z -not_after 20200201000000Z
+    leaf goodca mgr-future future.example -not_before 20990101000000Z -not_after 21000101000000Z
+    # expired AND signed by an untrusted CA: the clock is named but the rotation hint stays
+    leaf evilca mgr-evil-expired evil-expired.example -not_before 20200101000000Z -not_after 20200201000000Z
     leaf goodca cap-client cap1-deadbeef -days 365         # an enrolled CAP certificate from the same CA
     leaf goodca cap-expired cap1-expired -not_before 20200101000000Z -not_after 20200201000000Z
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout selfsigned.key -out selfsigned.pem -days 365 -subj "/CN=Good-Manager" 2>/dev/null
@@ -55,6 +58,8 @@ run_case() {
     [ "$got" = "$expect" ] || st=MISMATCH
     # The refusal must come from the agent (not from a stand-in that failed to start) and the banner must be honest.
     [ -z "${WANTLOG:-}" ] || grep -q -- "$WANTLOG" "d-$name/agent.log" || st=MISMATCH
+    [ -z "${WANTLOG2:-}" ] || grep -q -- "$WANTLOG2" "d-$name/agent.log" || st=MISMATCH
+    [ -z "${NOLOG:-}" ] || ! grep -q -- "$NOLOG" "d-$name/agent.log" || st=MISMATCH
     [ -z "${WANTBANNER:-}" ] || [ "$banner" = "$WANTBANNER" ] || st=MISMATCH
     [ "$st" = OK ] || BAD=$((BAD+1))
     CASES=$((CASES+1))
@@ -68,6 +73,13 @@ run_case valid-ca-valid-mgr  "joined=yes fallback_enrol=no ca_replaced=no" --cer
 WANTLOG=$REF run_case rogue-selfsigned  "joined=no fallback_enrol=no ca_replaced=no"  --cert selfsigned.pem --key selfsigned.key "${T12[@]}" --
 WANTLOG=$REF run_case rogue-enrols-own-ca "joined=no fallback_enrol=no ca_replaced=no" "${ROGUE[@]}" --
 WANTLOG=$REF run_case expired-mgr-cert  "joined=no fallback_enrol=no ca_replaced=no"  --cert mgr-expired.pem --key mgr-expired.key "${T12[@]}" --
+# A time failure names the CAP clock and the certificate validity, and must not suggest a CA rotation.
+CLK='CAP clock is [0-9-]* [0-9:]* UTC, certificate notBefore=2020-01-01 00:00:00 notAfter=2020-02-01 00:00:00 UTC'
+WANTLOG=$CLK NOLOG=allow-ca-rotation run_case expired-mgr-clock "joined=no fallback_enrol=no ca_replaced=no" --cert mgr-expired.pem --key mgr-expired.key "${T12[@]}" --
+WANTLOG='not yet valid: CAP clock is .* notBefore=2099-01-01 00:00:00 notAfter=2100-01-01' NOLOG=allow-ca-rotation run_case future-mgr-clock "joined=no fallback_enrol=no ca_replaced=no" --cert mgr-future.pem --key mgr-future.key "${T12[@]}" --
+WANTLOG='CAP clock' WANTLOG2=allow-ca-rotation run_case expired-untrusted-hint "joined=no fallback_enrol=no ca_replaced=no" --cert mgr-evil-expired.pem --key mgr-evil-expired.key "${T12[@]}" --
+# Non-time failures keep the rotation hint and do not mention the clock.
+WANTLOG=allow-ca-rotation NOLOG='CAP clock' run_case rogue-keeps-hint "joined=no fallback_enrol=no ca_replaced=no" --cert selfsigned.pem --key selfsigned.key "${T12[@]}" --
 WANTLOG=$REF run_case cn-pin-mismatch   "joined=no fallback_enrol=no ca_replaced=no"  --cert mgr-anycn.pem --key mgr-anycn.key "${T12[@]}" -- --caps-man-certificate-common-names Good-Manager
 run_case cn-pin-match        "joined=yes fallback_enrol=no ca_replaced=no" --cert mgr-good.pem --key mgr-good.key "${T12[@]}" -- --caps-man-certificate-common-names Good-Manager
 # The enrolment join must verify against a pinned CA too (expired client certificate, first boot with a provisioned ca.pem).

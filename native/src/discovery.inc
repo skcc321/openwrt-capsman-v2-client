@@ -152,6 +152,24 @@ static int net_connect_timeout(mbedtls_net_context *fd, const char *host,
     return -1;
 }
 
+/* mbedtls frees the peer certificate when the handshake fails, so remember
+ * the validity of the certificate whose time check failed (flags unchanged). */
+static struct { int set, depth; mbedtls_x509_time from, to; uint32_t flags; } g_tvf;
+
+static int tls_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth,
+                         uint32_t *flags)
+{
+    (void)ctx;
+    if (*flags & (MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE)) {
+        g_tvf.set = 1;
+        g_tvf.depth = depth;     /* top-down: the leaf (0) is seen last */
+        g_tvf.from = crt->valid_from;
+        g_tvf.to = crt->valid_to;
+        g_tvf.flags = *flags;
+    }
+    return 0;
+}
+
 static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
                        mbedtls_ssl_config *conf, mbedtls_entropy_context *ent,
                        mbedtls_ctr_drbg_context *ctr, mbedtls_x509_crt *crt,
@@ -162,6 +180,7 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
     int r;
 
     if (verify_failed) *verify_failed = 0;
+    g_tvf.set = 0;
     mbedtls_net_init(fd);
     mbedtls_ssl_init(ssl);
     mbedtls_ssl_config_init(conf);
@@ -249,6 +268,7 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
     if (verify) {
         mbedtls_ssl_conf_ca_chain(conf, &g_ca, NULL);
         mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_verify(conf, tls_verify_cb, NULL);
     } else {
         mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_NONE);
     }
@@ -299,6 +319,36 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
             (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ||
              r == MBEDTLS_ERR_SSL_BAD_CERTIFICATE))
             *verify_failed = 1;
+        /* An X.509 time failure may be the CAP's own clock (no RTC, not yet
+         * NTP-synced), not a CA change: name the clock, and let the caller
+         * drop the CA-rotation hint (verify_failed = 2). */
+        if (verify && verify_failed && *verify_failed) {
+            uint32_t vf = g_tvf.flags;
+            if (g_tvf.set) {
+                time_t now = time(NULL);
+                struct tm tm;
+                char nows[32] = "?";
+                if (gmtime_r(&now, &tm))
+                    strftime(nows, sizeof(nows), "%Y-%m-%d %H:%M:%S", &tm);
+                fprintf(stderr, "cert: manager %s is %s: CAP clock "
+                        "is %s UTC, certificate notBefore=%04d-%02d-%02d "
+                        "%02d:%02d:%02d notAfter=%04d-%02d-%02d "
+                        "%02d:%02d:%02d UTC (check the CAP's time source)\n",
+                        g_tvf.depth ? "CA/chain certificate" : "certificate",
+                        (vf & MBEDTLS_X509_BADCERT_FUTURE) ?
+                        "not yet valid" : "expired", nows,
+                        g_tvf.from.year, g_tvf.from.mon, g_tvf.from.day,
+                        g_tvf.from.hour, g_tvf.from.min, g_tvf.from.sec,
+                        g_tvf.to.year, g_tvf.to.mon, g_tvf.to.day,
+                        g_tvf.to.hour, g_tvf.to.min, g_tvf.to.sec);
+                /* Only a pure time failure rules out a CA change; if the
+                 * chain is also untrusted keep the rotation hint. */
+                if (!(mbedtls_ssl_get_verify_result(ssl) &
+                      ~(uint32_t)(MBEDTLS_X509_BADCERT_EXPIRED |
+                                  MBEDTLS_X509_BADCERT_FUTURE)))
+                    *verify_failed = 2;
+            }
+        }
         return -1;
     }
     printf("joined TLS to %s:%s\n", c->manager, c->port);
