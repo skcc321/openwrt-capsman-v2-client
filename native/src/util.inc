@@ -491,6 +491,7 @@ struct phy_bands {
 static void iface_chan(const char *ifn, unsigned *freq, unsigned *width);
 
 #include "iw_freq.inc"
+#include "inval6017.inc"
 
 /* Default 6 GHz wire id: 0x04 is what RouterOS labels 6ghz-ax and what the
  * 0xD00B channel descriptor must carry for a 6ghz-ax profile; 0x06 is

@@ -787,6 +787,14 @@ static int vap_name_live(const char *ifname)
 /* Parse a destroy message: the header port is authoritative on 7.25.1, but
    a body 0x47 (id) or 0x08 (BSSID) recovers a manager that sends vap 0 or
    lost its registry across a reconnect. */
+/* Registry lookup for inval6017_target(). */
+static int vap_used_cb(void *ctx, int phy, int vapid)
+{
+    (void)ctx;
+    return phy >= 0 && phy < MAX_RADIOS && vapid >= 0 && vapid < 16 &&
+           g_vap[phy][vapid].used;
+}
+
 static int vap_destroy_target(uint16_t port, const uint8_t *body, uint16_t len,
                               int *out_phy, int *out_vapid)
 {
