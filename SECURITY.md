@@ -19,11 +19,18 @@ Please report vulnerabilities privately via GitHub Security Advisories
 
 ## Known considerations
 
-* **TLS verification.** The example config uses
-  `DONT_VERIFY_CERTIFICATE=yes` for the self-signed CAPsMAN CA. In production
-  install the manager CA and set `CA_CERT`; pin the manager certificate or CA.
-  Without verification a rogue CAP holding a CA-signed client certificate can
-  impersonate the manager.
+* **TLS verification.** The example config leaves `DONT_VERIFY_CERTIFICATE`
+  commented out, so the agent verifies the manager against `CA_CERT`
+  (default `/etc/cap/ca.pem`) whenever that file is readable; if it is missing
+  the agent connects unverified. First-boot enrolment writes that CA after an
+  unverified join (trust on first use). With `NO_ENROLL=no` (the default) a
+  verification failure, which an on-path attacker can cause, makes the agent
+  re-enrol over an unverified join and trust the CA it is given. For a strict
+  setup install the manager CA yourself, set `NO_ENROLL=yes` and keep the CA
+  file in place. Without `CAPS_MAN_CERT_CN` only the chain is checked, so a
+  rogue CAP holding a CA-signed client certificate can impersonate the
+  manager; set it in production. `DONT_VERIFY_CERTIFICATE=yes` is for lab use
+  only: any host on the path can then impersonate the manager.
 * **Datachan encryption.** The manager can select a plain datachan (`a2=1`) or
   AES-256-CCM (`a2=2`, `on-capsman-secure`). Plain mode exposes frames on the
   LAN. Prefer `on-capsman-secure` and reject `a2=1` if that is acceptable for
