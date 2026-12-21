@@ -533,11 +533,12 @@ crash. The Auth/Assoc relay (and datachan, if enabled) pauses until the new
 instance rejoins. A plain `stop`, a shutdown, a multi-identity
 restart, or a `SIGTERM` not preceded by that signal still stops them.
 Adopted hostapd processes keep the settings they were started with: the
-replay check compares only the manager's start body, channel, VLAN and BSSID.
-After changing `COUNTRY`, `LOCAL_OWE`, `KEEP_SEC`, `VAP_MTU`, the datapath
-bridge or relay options, `RUN_TAG`, the ext-auth/control directories,
-`VAP_STATE` or the radio set, use `stop` then `start` (a restart would keep
-the old hostapd, and after a path change would leave it unmanaged). A package
+replay check compares only the manager's START (0x6016) body, channel, VLAN and
+BSSID. After changing `COUNTRY`, `LOCAL_OWE`, `KEEP_SEC`, `RUN_TAG`, the
+ext-auth/control directories, `VAP_STATE` or the radio set, use `stop` then
+`start` (a restart would keep the old hostapd, and after a path change would
+leave it unmanaged). Do the same after clearing `VAP_MTU` or disabling the
+datapath bridge, because the adopted netdev keeps its MTU. A package
 upgrade restarts through procd and releases the hostapds like a plain stop.
 
 `APPLY=yes` only acts when the manager sends an optional `0x77` configuration
