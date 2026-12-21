@@ -178,6 +178,7 @@ struct cfg {
     uint8_t a1[4];
     uint8_t e70[4];
     int lock_to_manager;
+    int allow_ca_rotation;      /* --allow-ca-rotation: re-enrol (trust a new CA) after a verify failure */
     int dont_verify;
 
     int nradios;

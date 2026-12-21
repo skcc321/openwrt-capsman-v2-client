@@ -163,6 +163,7 @@ start_service() {
 		--key "${KEY:-/etc/cap/client.key}" \
 		--macs "${MACS:-auto}"
 	[ "${NO_ENROLL:-no}" = yes ] && set -- "$@" --no-enroll
+	[ "${ALLOW_CA_ROTATION:-no}" = yes ] && set -- "$@" --allow-ca-rotation
 	[ -n "${IDENTITY:-}" ] && set -- "$@" --identity "${IDENTITY}"
 	[ -n "${PHYS:-}" ] && set -- "$@" --phys "${PHYS}"
 	[ -n "${EXT_AUTH_DIR:-}" ] && set -- "$@" --ext-auth-dir "${EXT_AUTH_DIR}"

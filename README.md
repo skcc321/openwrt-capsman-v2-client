@@ -438,8 +438,14 @@ On first boot (factory reset) `/etc/cap` is empty. The agent then:
 4. keeps using that certificate on every later join (mTLS), pinning the
    manager against the saved `ca.pem`.
 
-A stored certificate that is expired is replaced. A manager CA rotation is
-detected as a TLS verification failure and triggers a new enrolment. A
+A stored certificate that is expired is replaced. A manager whose certificate does
+not verify against the saved `ca.pem` is **refused** (fail closed; log line
+`cert: manager certificate does not verify ...`). After a deliberate manager CA
+rotation, start the agent with `--allow-ca-rotation` (`ALLOW_CA_ROTATION=yes` in
+`capagent.conf`) so it re-enrols and replaces `ca.pem`, then **remove the flag**:
+while it is set, any host answering on the manager address can replace the pinned
+CA. Re-enrolment of an expired certificate and `--enroll` verify the manager against
+the saved `ca.pem` too; only a first boot without any `ca.pem` enrols unverified. A
 duplicate-CN rejection from the manager triggers a retry with a fresh CN.
 Retries are spaced (5 s doubling to 60 s), never a busy loop, and every step
 logs a `cert:` line.

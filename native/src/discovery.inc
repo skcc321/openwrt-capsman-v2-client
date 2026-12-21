@@ -210,8 +210,28 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
         return -1;
     }
     int verify = 0;
-    if (!bootstrap && !c->dont_verify && c->ca_cert && *c->ca_cert) {
+    /* A pinned CA is honoured for the enrolment join as well: otherwise a host
+     * answering on the manager address could enrol the CAP and replace ca.pem
+     * (expired certificate, --enroll).  The CA check is skipped only when no CA
+     * is pinned (first boot), --dont-verify-certificate, or an explicit
+     * --allow-ca-rotation. */
+    if (!c->dont_verify && !(bootstrap && c->allow_ca_rotation) &&
+        c->ca_cert && *c->ca_cert) {
         FILE *cf = fopen(c->ca_cert, "r");
+        if (!cf && errno != ENOENT) {
+            /* Only a missing file means "no CA pinned yet" (first boot). */
+            fprintf(stderr, "ca %s: %s\n", c->ca_cert, strerror(errno));
+            return -1;
+        }
+        if (!cf && bootstrap && !c->allow_ca_rotation && cert_key_ok(c)) {
+            /* An enrolled CAP that lost its CA (and has an expired certificate
+             * or --enroll) must not enrol unverified: only a true first boot
+             * (no certificate, no CA) is trust-on-first-use. */
+            fprintf(stderr, "cert: enrolled but no CA pinned at %s; refusing "
+                            "an unverified re-enrolment (install the manager "
+                            "CA, or use --allow-ca-rotation)\n", c->ca_cert);
+            return -1;
+        }
         if (cf) {
             fclose(cf);
             if (!g_ca_loaded) {

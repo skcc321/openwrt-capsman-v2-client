@@ -154,6 +154,17 @@ static int run_once(struct cfg *c)
     bootstrap = need_enroll;
     if (connect_tls(&fd, &ssl, &conf, &ent, &ctr, &crt, &pk, c,
                     bootstrap, &verify_failed) != 0) {
+        if (verify_failed && !c->allow_ca_rotation) {
+            /* Fail closed: a manager that does not verify against the pinned
+             * CA is not trusted, and enrolling with it would let it replace
+             * ca.pem.  Rotation is an explicit, opt-in decision. */
+            fprintf(stderr, "cert: manager certificate does not verify with "
+                            "%s; refusing to join or re-enrol (use "
+                            "--allow-ca-rotation to trust a new manager CA)\n",
+                    c->ca_cert ? c->ca_cert : "-");
+            g_cert_fail_streak++;
+            goto out;
+        }
         if (!bootstrap && !c->no_enroll && !c->dont_verify && verify_failed) {
             fprintf(stderr, "cert: manager certificate does not verify with "
                             "%s; manager CA changed, re-enrolling\n",
@@ -660,6 +671,8 @@ static void usage(const char *p)
         "  --caps-man-certificate-common-names CN[,CN]\n"
         "  --ca-cert FILE               verify the manager certificate\n"
         "  --dont-verify-certificate    disable TLS verification\n"
+        "  --allow-ca-rotation          after a failed manager verification, re-enrol and\n"
+        "                               replace ca.pem (default: fail closed)\n"
         "  --enroll                     force a new CSR enrolment this run\n"
         "  --no-enroll                  never generate a CSR (fail if no cert)\n"
         "  --cert-cn CN                 fixed enrolment CN (default: identity-rand)\n"
@@ -744,7 +757,7 @@ int main(int argc, char **argv)
            OPT_MLME, OPT_MLME_PORT,
            OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
            OPT_CHECKWL, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
-           OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN };
+           OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN, OPT_CAROT };
     static struct option opts[] = {
         {"manager", required_argument, 0, 'm'},
         {"port", required_argument, 0, 'p'},
@@ -759,6 +772,7 @@ int main(int argc, char **argv)
         {"dont-verify-certificate", no_argument, 0, OPT_NOVERIFY},
         {"enroll", no_argument, 0, OPT_ENROLL},
         {"no-enroll", no_argument, 0, OPT_NOENROLL},
+        {"allow-ca-rotation", no_argument, 0, OPT_CAROT},
         {"cert-cn", required_argument, 0, OPT_CERTCN},
         {"slaves-datapath", required_argument, 0, OPT_SDP},
         {"identity", required_argument, 0, OPT_IDENTITY},
@@ -823,6 +837,7 @@ int main(int argc, char **argv)
         case OPT_NOVERIFY: c.dont_verify = 1; break;
         case OPT_ENROLL: c.enroll = 1; break;
         case OPT_NOENROLL: c.no_enroll = 1; break;
+        case OPT_CAROT: c.allow_ca_rotation = 1; break;
         case OPT_CERTCN: c.cert_cn = optarg; break;
         case OPT_SDP: c.slaves_datapath = optarg; break;
         case OPT_IDENTITY: c.identity = optarg; break;
