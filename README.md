@@ -436,7 +436,9 @@ On first boot (factory reset) `/etc/cap` is empty. The agent then:
    (`0xc029` TLVs `0x77`/`0x78`), verifies the leaf against the CA and against
    its own key, and atomically writes `client.pem`, `ca.pem` and `client.key`;
 4. keeps using that certificate on every later join (mTLS), pinning the
-   manager against the saved `ca.pem`.
+   manager against the saved `ca.pem`. An enrolled CAP whose `ca.pem` is missing
+   or unreadable refuses to join (`cert: no readable CA certificate ...`) unless
+   `--dont-verify-certificate` is given; the startup banner shows `verify=no`.
 
 A stored certificate that is expired is replaced. A manager CA rotation is
 detected as a TLS verification failure and triggers a new enrolment. A

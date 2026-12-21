@@ -226,6 +226,16 @@ static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
             verify = 1;
         }
     }
+    if (!verify && !bootstrap && !c->dont_verify) {
+        /* Fail closed: an enrolled CAP without a readable pinned CA would
+         * otherwise join any manager.  Verification is only skipped by the
+         * explicit --dont-verify-certificate or for the first-boot enrolment. */
+        fprintf(stderr, "cert: no readable CA certificate at %s; refusing to "
+                        "join an unverified manager (install the manager CA "
+                        "or pass --dont-verify-certificate)\n",
+                c->ca_cert && *c->ca_cert ? c->ca_cert : "-");
+        return -1;
+    }
     if (verify) {
         mbedtls_ssl_conf_ca_chain(conf, &g_ca, NULL);
         mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_REQUIRED);

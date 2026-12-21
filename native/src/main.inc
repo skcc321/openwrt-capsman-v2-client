@@ -120,7 +120,8 @@ static int run_once(struct cfg *c)
     printf("capagent: manager=%s:%s radios=%d discovery=%s verify=%s\n",
            c->manager, c->port, c->nradios,
            c->discovery_if ? c->discovery_if : "-",
-           (c->dont_verify || !c->ca_cert) ? "no" : "ca");
+           (c->dont_verify || !c->ca_cert || access(c->ca_cert, R_OK) != 0)
+               ? "no" : "ca");
     fflush(stdout);
 
     /* W16/W43 certificate lifecycle.  Enrol when:
