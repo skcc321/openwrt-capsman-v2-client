@@ -219,6 +219,8 @@ static void test_mark_applied(int phy)
         struct own_entry *e = &g_own[i];
         if (e->used && (e->port >> 8) == phy && e->start_len) {
             e->applied_len = e->start_len;
+            e->applied_hash = own_body_hash(e->start, e->start_len);
+            e->applied_cfg_hash = own_cfg_hash(e->start, e->start_len);
             e->pid = (int)g_test_phy_pid;
             e->handed_over = 1;
         }
@@ -414,6 +416,123 @@ static void test_agent_restart(void)
     check(g_starts == before, "no second hostapd on the same BSS");
     check(g_created == 1, "no duplicate netdev");
     check(g_ready > 0, "relay re-registered the VAP");
+}
+
+/* Respawned agent: the journal's app_len/app_hash/app_cfg describe what the
+ * surviving hostapd carries.  Dropping them made own_row_missing() true and
+ * the first reconcile rebuilt the phy (new hostapd pid, BSS flap). */
+static void test_respawn_keeps_surviving_hostapd(void)
+{
+    struct own_entry *e;
+    int before, pid;
+    uint32_t hash, cfg;
+
+    printf("-- respawn adopts the surviving hostapd --\n");
+    set_nd("{}");
+    reset_all();
+    claim_start(&T, 0, 0, "phy0-ap0");
+    before = g_starts;
+    e = own_by_port(0);
+    pid = e ? e->pid : 0;
+    hash = e ? own_body_hash(e->start, e->start_len) : 0;
+    cfg = e ? own_cfg_hash(e->start, e->start_len) : 0;
+    check(before == 1 && pid > 0 && e && e->applied_len == e->start_len,
+          "setup: one applied hostapd");
+    g_own_dirty = 1;    /* vap_phy_apply() marks the journal dirty */
+    own_save();
+    memset(g_own, 0, sizeof(g_own));      /* agent respawn */
+    own_init(&T);
+    own_restore_vaps(&T);
+    own_reconcile(&T);
+    e = own_by_port(0);
+    check(e && e->pid == pid, "respawn keeps the same hostapd pid");
+    check(e && e->applied_len == e->start_len && e->applied_len > 0,
+          "applied_len restored from the journal");
+    check(e && e->applied_hash == hash, "applied_hash restored");
+    check(e && e->applied_cfg_hash == cfg, "applied_cfg_hash restored");
+    check(e && e->handed_over == 1, "handed_over restored");
+    check(g_starts == before, "respawn does not rebuild the phy");
+    check(g_created == 1 && g_deleted == 0, "respawn keeps the netdev");
+    own_reconcile(&T);
+    check(g_starts == before, "second reconcile still no rebuild");
+
+    /* Crash while the agent was down: nothing to adopt, journal must not
+     * claim the row is applied. */
+    reset_all();
+    claim_start(&T, 0, 0, "phy0-ap0");
+    e = own_by_port(0);
+    pid = e->pid;
+    g_own_dirty = 1;
+    own_save();
+    g_pid_alive[pid] = 0;
+    g_test_phy_pid = 0;
+    memset(g_own, 0, sizeof(g_own));
+    own_init(&T);
+    e = own_by_port(0);
+    check(e && e->applied_len == 0 && e->applied_hash == 0,
+          "dead hostapd: applied state not restored");
+
+    /* A repeated 0x6016 refreshes the start body but not app_hash (cfg
+     * bytes unchanged, "repeated 0x6016 ignored (body updated)").  The
+     * surviving daemon must still be adopted, not rebuilt. */
+    reset_all();
+    claim_start(&T, 0, 0, "phy0-ap0");
+    before = g_starts;
+    e = own_by_port(0);
+    e->start[e->start_len - 1] ^= 0x01;     /* non-cfg byte differs */
+    hash = e->applied_hash;
+    pid = e->pid;
+    g_own_dirty = 1;
+    own_save();
+    memset(g_own, 0, sizeof(g_own));
+    own_init(&T);
+    own_restore_vaps(&T);
+    own_reconcile(&T);
+    e = own_by_port(0);
+    check(e && e->applied_len > 0 && e->applied_hash == hash &&
+          e->handed_over == 1 && e->pid == pid && g_starts == before,
+          "stale app_hash with a live daemon: adopted, handed kept, no rebuild");
+
+    /* A retiring row is never treated as applied. */
+    reset_all();
+    claim_start(&T, 0, 0, "phy0-ap0");
+    e = own_by_port(0);
+    e->retiring = 1;
+    g_own_dirty = 1;
+    own_save();
+    memset(g_own, 0, sizeof(g_own));
+    own_init(&T);
+    e = own_by_port(0);
+    check(e && e->retiring && e->applied_len == 0,
+          "retiring row: applied state not restored");
+
+    /* Older journal without app_cfg: cfg hash is recomputed from start. */
+    reset_all();
+    claim_start(&T, 0, 0, "phy0-ap0");
+    e = own_by_port(0);
+    cfg = own_cfg_hash(e->start, e->start_len);
+    g_own_dirty = 1;
+    own_save();
+    {
+        FILE *f = fopen(g_own_path, "r");
+        char buf[4096], *q;
+        size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+        if (f) fclose(f);
+        buf[n] = 0;
+        q = strstr(buf, " app_cfg=");
+        if (q) {
+            char *end = strchr(q + 1, ' ');
+            memmove(q, end, strlen(end) + 1);
+        }
+        f = fopen(g_own_path, "w");
+        fputs(buf, f);
+        fclose(f);
+    }
+    memset(g_own, 0, sizeof(g_own));
+    own_init(&T);
+    e = own_by_port(0);
+    check(e && e->applied_len > 0 && e->applied_cfg_hash == cfg,
+          "journal without app_cfg: cfg hash recomputed");
 }
 
 static void test_interrupted_retirement(void)
@@ -634,6 +753,7 @@ int main(void)
     test_mixed();
     test_netifd_takeover();
     test_agent_restart();
+    test_respawn_keeps_surviving_hostapd();
     test_interrupted_retirement();
     test_retirement_intent_survives_restart();
     test_unwritten_retirement_leaves_live_vap();

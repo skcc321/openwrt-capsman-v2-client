@@ -545,12 +545,12 @@ static int own_save(void)
         if (!e->used || !e->ifname[0])
             continue;
         fprintf(f, "port=%04x ifname=%s ifindex=%d owner=%s pid=%d "
-                   "created=%d active=%d retiring=%d handed=%d app_len=%u app_hash=%08x "
+                   "created=%d active=%d retiring=%d handed=%d app_len=%u app_hash=%08x app_cfg=%08x "
                    "bssid=%02x:%02x:%02x:%02x:%02x:%02x "
                    "vlan=%u freq=%u section=%s start=",
                 e->port, e->ifname, e->ifindex, own_owner_name(e->owner),
                 e->pid, e->created, e->active, e->retiring, e->handed_over,
-                e->applied_len, e->applied_hash,
+                e->applied_len, e->applied_hash, e->applied_cfg_hash,
                 e->bssid[0], e->bssid[1], e->bssid[2],
                 e->bssid[3], e->bssid[4], e->bssid[5],
                 e->vlan, e->freq, e->section[0] ? e->section : "-");
@@ -612,7 +612,7 @@ static void own_load(void)
     while (fgets(line, sizeof(line), f)) {
         struct own_entry tmp;
         char *tok, *save = NULL;
-        int have_name = 0;
+        int have_name = 0, have_cfg = 0;
 
         if (line[0] == '#' || line[0] == '\n')
             continue;
@@ -647,6 +647,9 @@ static void own_load(void)
                 tmp.applied_len = (uint16_t)atoi(val);
             } else if (!strcmp(key, "app_hash")) {
                 tmp.applied_hash = (uint32_t)strtoul(val, NULL, 16);
+            } else if (!strcmp(key, "app_cfg")) {
+                tmp.applied_cfg_hash = (uint32_t)strtoul(val, NULL, 16);
+                have_cfg = 1;
             } else if (!strcmp(key, "created")) {
                 tmp.created = atoi(val) ? 1 : 0;
             } else if (!strcmp(key, "active")) {
@@ -699,8 +702,30 @@ static void own_load(void)
             e->start_len = keep_len;
             memcpy(e->start, keep, keep_len);
         }
-        if (e->applied_len && e->start_len)
-            e->applied_cfg_hash = own_cfg_hash(e->start, e->start_len);
+        /* The journaled app_len/app_hash/app_cfg (and handed) say what the
+         * phy hostapd's live config carries.  They stay true while that very
+         * daemon is up, so put them back exactly as journaled: a repeated
+         * 0x6016 may have refreshed the start body without touching
+         * app_hash, and own_row_missing() only asks whether the row was ever
+         * applied.  If the daemon is gone or the row is retiring, leave the
+         * row unapplied so the next reconcile rebuilds it.  Dropping them
+         * for a surviving daemon made own_row_missing() fire after every
+         * agent respawn and replaced a healthy hostapd. */
+        e->applied_len = 0;
+        e->applied_hash = 0;
+        e->applied_cfg_hash = 0;
+        e->handed_over = 0;
+        if (!tmp.retiring && tmp.pid > 0 && e->start_len &&
+            tmp.applied_len > 0 &&
+            own_pid_alive(tmp.pid) && own_pid_ok(tmp.pid)) {
+            e->applied_len = tmp.applied_len;
+            e->applied_hash = tmp.applied_hash;
+            /* An old journal has no app_cfg: fall back to the start body's
+             * hash (a per-VAP row then restarts once, at its next apply). */
+            e->applied_cfg_hash = have_cfg ? tmp.applied_cfg_hash
+                                  : own_cfg_hash(e->start, e->start_len);
+            e->handed_over = tmp.handed_over;
+        }
         if (!e->pid)
             e->pid = own_hostapd_pid(e->ifname);
         g_own_dirty = 1;
