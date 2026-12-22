@@ -556,7 +556,9 @@ static void vap_phy_bss(FILE *f, const char *kw, const struct own_entry *e,
         int hidden = 0;
         if (find_el(e->start, e->start_len, 0x09, &hv, &hl) && hl >= 1)
             hidden = hv[0] != 0;
-        fprintf(f, "ignore_broadcast_ssid=%d\nap_isolate=0\n", hidden ? 1 : 0);
+        /* Local operator policy (--isolate-ssid), default 0. */
+        fprintf(f, "ignore_broadcast_ssid=%d\nap_isolate=%d\n", hidden ? 1 : 0,
+                vap_isolate_ssid(ssid, sl) ? 1 : 0);
     }
 }
 
@@ -856,6 +858,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         if (live <= 0) continue;
         if (e->applied_len == e->start_len &&
             e->applied_hash == own_body_hash(e->start, e->start_len) &&
+            !own_row_iso_stale(e) &&
             e->applied_cfg_hash == vap_pervap_cfg_hash(e, chan)) {
             keep[k] = 1;
             e->pid = (int)live;
@@ -963,6 +966,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         e->applied_len = e->start_len;
         e->applied_hash = own_body_hash(e->start, e->start_len);
         e->applied_cfg_hash = vap_pervap_cfg_hash(e, chan);
+        e->applied_iso = vap_start_isolated(e->start, e->start_len);
         if (e->ifindex > 0) own_mirror(e);
         cap_vap_refresh(phy, e->port & 0xff, e->ifindex, e->ifname, e->bssid,
                         c);
@@ -1102,7 +1106,8 @@ static int vap_phy_apply(int phy, const struct cfg *c)
                 struct own_entry *e = &g_own[i];
                 if (!vap_phy_row_cfg(e, phy)) continue;
                 if (e->applied_len != e->start_len ||
-                    e->applied_hash != own_body_hash(e->start, e->start_len)) {
+                    e->applied_hash != own_body_hash(e->start, e->start_len) ||
+                    own_row_iso_stale(e)) {
                     if (vap_dbg_phy())
                         printf("dbg-phy: phy%d row %s not in live config "
                                "(app_len=%u start=%u), rebuild\n", phy,
@@ -1340,6 +1345,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
             e->applied_len = e->start_len;
             e->applied_hash = own_body_hash(e->start, e->start_len);
             e->applied_cfg_hash = own_cfg_hash(e->start, e->start_len);
+            e->applied_iso = vap_start_isolated(e->start, e->start_len);
             if (e->ifindex > 0) own_mirror(e);
             /* The relay must follow the netdev hostapd created: a stale
              * ifindex makes 0x201c/0x2019 TX fail with -EINVAL and the BSS

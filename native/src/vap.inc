@@ -26,6 +26,7 @@
  */
 
 #include "rsn_decide.h"
+#include "isolate.h"
 
 #define VAP_CONF_DIR "/tmp"
 

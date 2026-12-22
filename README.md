@@ -522,6 +522,38 @@ The packaged init script also honours `CAP_ADDR`, `DISCOVERY_INTERFACES`,
 `CA_CERT`, `CAPS_MAN_CERT_CN`, `LOCK_TO_CAPS_MAN`, `SLAVES_DATAPATH`,
 `MACS`, `SERIAL`, `A1`, `E70`, `A7`.
 
+### Local client isolation (optional, default off)
+
+RouterOS 7.25.1 does not send same-BSS client isolation on the on-cap path
+(toggling `datapath client-isolation` leaves the CREATEVAP/START bodies
+unchanged), so the CAP always rendered `ap_isolate=0`.  If you want stations
+of one BSS unable to reach each other, list the exact SSIDs in
+`/etc/cap/capagent.conf`, one per line:
+
+```sh
+ISOLATE_SSIDS="guest
+IoT net"
+```
+
+Each entry becomes `--isolate-ssid` and renders `ap_isolate=1` in hostapd for
+every BSS whose SSID matches byte for byte (no wildcard, case sensitive,
+leading and trailing spaces count, at most 16 entries of 1..32 bytes).
+Everything else, and every BSS when the key is absent or empty, stays
+`ap_isolate=0`.  Empty lines are ignored.  An invalid entry (over 32 bytes, a
+control character such as a tab, a 17th entry) makes `capagent` exit with a
+message in `logread` (procd then retries every 5 s) instead of starting
+without the isolation you asked for.  This is **local
+operator policy, not CHR parity**: the controller does not know about it, so
+it can disagree with the `client-isolation` setting shown on the CHR.  `ap_isolate`
+only stops stations *of the same BSS* from reaching each other (enforced by
+the wireless stack, hostapd sets the flag); stations of the same SSID on
+another band or BSS can still reach each other through the bridge, and
+traffic to the gateway or other on-link endpoints is unaffected.  Changing the list takes effect on the next `capagent`
+stop/start or restart: a BSS whose hostapd was built with the other value is
+rebuilt.  Where the applied state of a live hostapd is restored across a
+restart, the applied value (journal key `app_iso`) is compared too, so an
+adopted hostapd built with the other value is not kept.
+
 `APPLY=yes` only acts when the manager sends an optional `0x77` configuration
 tree; stock RouterOS 7.25.1 does not. The SSID/RSN in `0x6016` is received and
 acked but does not contain the passphrase. Use the boot-pull fallback (or a

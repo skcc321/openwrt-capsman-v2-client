@@ -154,6 +154,19 @@ This is why the docs describe the secure datachan as "live on the reference
 manager, with the radio-less CHR key-install path still open", not as a
 finished end-to-end product on every manager topology.
 
+## Local policy: per-SSID `ap_isolate` (not CHR parity)
+
+The manager does not provision same-BSS client isolation (RouterOS 7.25.1,
+on-cap path: `client-isolation` leaves the CREATEVAP/START bodies identical).
+`--isolate-ssid` (`ISOLATE_SSIDS` in `capagent.conf`, see `README.md`) is a
+CAP-local, default-off allowlist of exact SSIDs.  `vap_phy_bss()` renders
+`ap_isolate=1` for a BSS whose 0x6016 TLV 0x03 equals a listed SSID and `0`
+otherwise.  The 0x6016 body does not change when the list changes, so the
+applied bit is stored per ownership row (`applied_iso`, journal key `app_iso`)
+and compared with the current policy wherever a live hostapd is kept
+(`own_row_iso_stale()`); a mismatch rebuilds that hostapd.  The CAP cannot
+read the CHR setting, so the two can disagree by design.
+
 ## Boot-pull fallback
 
 For local forwarding, the PSK has to exist on the CAP. The fallback is a

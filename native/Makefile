@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test isolate-test init-isolate-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -127,8 +127,19 @@ datachan-test: tests/test_datachan.c src/datachan.inc src/datapath.inc
 	    -lmbedcrypto
 	$(W53_TEST_DIR)/test_datachan
 
+# Pure host test: --isolate-ssid parser + exact-SSID match (local policy).
+isolate-test: tests/test_isolate.c src/isolate.h
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Isrc -o $(W53_TEST_DIR)/test_isolate \
+	    tests/test_isolate.c
+	$(W53_TEST_DIR)/test_isolate
+
+# OpenWrt init passes ISOLATE_SSIDS as --isolate-ssid (procd stubbed).
+init-isolate-test: ../tests/test-init-isolate.sh ../openwrt/capagent/files/capagent.init
+	sh ../tests/test-init-isolate.sh
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+.PHONY: all check clean isolate-test init-isolate-test w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test

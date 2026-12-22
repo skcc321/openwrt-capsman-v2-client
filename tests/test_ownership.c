@@ -219,6 +219,8 @@ static void test_mark_applied(int phy)
         struct own_entry *e = &g_own[i];
         if (e->used && (e->port >> 8) == phy && e->start_len) {
             e->applied_len = e->start_len;
+            e->applied_hash = own_body_hash(e->start, e->start_len);
+            e->applied_iso = vap_start_isolated(e->start, e->start_len);
             e->pid = (int)g_test_phy_pid;
             e->handed_over = 1;
         }
@@ -613,6 +615,110 @@ static void test_reload_recreate(void)
     check(g_starts == before_s + 1, "hostapd restarted on crash");
 }
 
+static struct own_entry *row_by_name(const char *name)
+{
+    for (int i = 0; i < OWN_MAX; i++)
+        if (g_own[i].used && !strcmp(g_own[i].ifname, name)) return &g_own[i];
+    return NULL;
+}
+
+/* Local --isolate-ssid policy: the applied ap_isolate bit is journaled and a
+ * change of the list makes the row stale, because the 0x6016 body (and so
+ * every body hash) is identical across the toggle. */
+static void test_isolate_policy_stale_across_restart(void)
+{
+    printf("-- ap_isolate policy toggle is visible after a journal reload --\n");
+    set_nd("{}");
+    reset_all();
+    g_iso_n = 0;
+    claim_start(&T, 0, 0, "phy0-ap0");
+    struct own_entry *e = row_by_name("phy0-ap0");
+    check(e != NULL, "row exists");
+    if (!e) return;
+    T.vap_state = g_own_path;
+
+    /* policy off, built off: current */
+    e->applied_iso = vap_start_isolated(e->start, e->start_len);
+    check(e->applied_iso == 0 && !own_row_iso_stale(e), "off/off is not stale");
+
+    /* off -> on (SSID of the body is "test"): the live hostapd is stale */
+    check(vap_isolate_add("test") == 0, "allowlist names the row SSID");
+    check(own_row_iso_stale(e), "off->on makes the row stale");
+    e->applied_iso = vap_start_isolated(e->start, e->start_len);
+    check(e->applied_iso == 1 && !own_row_iso_stale(e), "rebuilt on is current");
+
+    /* restart with the same list: journal keeps the bit, row stays current */
+    g_own_dirty = 1;                /* the apply paths mark the table dirty */
+    own_save();
+    memset(g_own, 0, sizeof(g_own));
+    own_load();
+    e = row_by_name("phy0-ap0");
+    check(e && e->applied_iso == 1 && !own_row_iso_stale(e),
+          "app_iso survives restart, same list is not stale");
+
+    /* on -> off across restart: the old hostapd (iso=1) must not be kept */
+    g_iso_n = 0;
+    check(e && own_row_iso_stale(e), "on->off after restart makes the row stale");
+
+    /* a journal from before this field reads as built-without-isolation */
+    {
+        FILE *j = fopen(T.vap_state, "w");
+        check(j != NULL, "write old-format journal");
+        if (j) {
+            fputs("port=0000 ifname=phy0-ap0 owner=capagent active=1 "
+                  "bssid=02:00:00:00:00:00 start=0003000474657374\n", j);
+            fclose(j);
+        }
+        memset(g_own, 0, sizeof(g_own));
+        own_load();
+        e = row_by_name("phy0-ap0");
+        check(e && e->applied_iso == 0 && !own_row_iso_stale(e),
+              "old journal, policy off: not stale");
+        vap_isolate_add("test");
+        check(e && own_row_iso_stale(e), "old journal, policy on: rebuild");
+        g_iso_n = 0;
+    }
+    T.vap_state = NULL;
+}
+
+/* The keep paths: a live, otherwise current hostapd is adopted/ignored unless
+ * it was built with another ap_isolate than the current list asks for. */
+static void test_isolate_policy_rebuilds_kept_hostapd(void)
+{
+    static const uint8_t body[] = { 0x00, 0x03, 0x00, 0x04, 't', 'e', 's', 't' };
+    struct vap vp;
+    int starts;
+
+    printf("-- a live hostapd built with the other ap_isolate is rebuilt --\n");
+    set_nd("{}");
+    reset_all();
+    g_iso_n = 0;
+    T.vap_state = g_own_path;
+    check(claim_start(&T, 0, 0, "phy0-ap0") > 0, "row claimed and applied (list off)");
+    memset(&vp, 0, sizeof(vp));
+    vp.freq = 2437;
+
+    starts = g_starts;
+    own_service(&T);
+    own_note_start(&T, 0, body, sizeof(body), &vp, g_own[0].ifindex, 1);
+    check(g_starts == starts, "control: unchanged policy keeps the live hostapd");
+
+    check(vap_isolate_add("test") == 0, "allowlist now names the SSID");
+    own_service(&T);
+    check(g_starts == starts + 1, "adoption/reconcile path rebuilds off->on");
+    check(g_own[0].applied_iso == 1, "rebuilt row records ap_isolate=1");
+    own_service(&T);
+    check(g_starts == starts + 1, "no churn once rebuilt");
+
+    g_iso_n = 0;
+    own_note_start(&T, 0, body, sizeof(body), &vp, g_own[0].ifindex, 1);
+    check(g_starts == starts + 2, "repeated 0x6016 rebuilds on->off");
+    check(g_own[0].applied_iso == 0, "rebuilt row records ap_isolate=0");
+    own_note_start(&T, 0, body, sizeof(body), &vp, g_own[0].ifindex, 1);
+    check(g_starts == starts + 2, "repeated 0x6016 with unchanged policy is ignored");
+    T.vap_state = NULL;
+}
+
 int main(void)
 {
     char dir[256];
@@ -642,6 +748,8 @@ int main(void)
     test_busy_and_stale();
     test_netifd_readonly_and_forced();
     test_reload_recreate();
+    test_isolate_policy_stale_across_restart();
+    test_isolate_policy_rebuilds_kept_hostapd();
 
     if (failures) {
         printf("%d FAILURE(S)\n", failures);

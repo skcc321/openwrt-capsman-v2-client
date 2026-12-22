@@ -684,6 +684,8 @@ static void usage(const char *p)
         "                               own the AP, monitor when hostapd owns it)\n"
         "  --ext-auth-dir DIR           hostapd external-RSN dgram dir (P5)\n"
         "  --country CC                 hostapd country_code (e.g. GR)\n"
+        "  --isolate-ssid SSID          local policy: ap_isolate=1 for BSSes with this\n"
+        "                               exact SSID (repeatable; default: none)\n"
         "  --ext-ctrl-dir DIR           hostapd ctrl_interface dir (default: dir above)\n"
         "  --state-file FILE            key-free extmux restart journal\n"
         "  --vap-state FILE             netdev ownership journal\n"
@@ -744,7 +746,7 @@ int main(int argc, char **argv)
            OPT_MLME, OPT_MLME_PORT,
            OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
            OPT_CHECKWL, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
-           OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN };
+           OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN, OPT_ISOSSID };
     static struct option opts[] = {
         {"manager", required_argument, 0, 'm'},
         {"port", required_argument, 0, 'p'},
@@ -784,6 +786,7 @@ int main(int argc, char **argv)
         {"mgmt-source", required_argument, 0, OPT_MGMT_SOURCE},
         {"ext-auth-dir", required_argument, 0, OPT_EXTAUTH},
         {"country", required_argument, 0, OPT_COUNTRY},
+        {"isolate-ssid", required_argument, 0, OPT_ISOSSID},
         {"ext-ctrl-dir", required_argument, 0, OPT_EXTCTRL},
         {"state-file", required_argument, 0, OPT_STATE},
         {"vap-state", required_argument, 0, OPT_VAPSTATE},
@@ -843,6 +846,13 @@ int main(int argc, char **argv)
         case OPT_DC_PEER: c.dc_peer_port = (uint16_t)atoi(optarg); break;
         case OPT_APPLY: g_apply = 1; break;
         case OPT_COUNTRY: g_vap_country = optarg; break;
+        case OPT_ISOSSID:
+            if (vap_isolate_add(optarg)) {
+                fprintf(stderr, "--isolate-ssid: need 1..32 bytes without "
+                        "control characters, at most %d entries\n", ISO_SSID_MAX);
+                return 1;
+            }
+            break;
         case OPT_VAPAUTO: c.vap_auto = 1; break;
         case OPT_NOVAPAUTO: c.vap_auto = 0; break;
         case OPT_NOACK: c.no_ack = 1; break;

@@ -76,6 +76,17 @@ common_args() {
 start_instance() {
 	local instance=$1 envtag=$2 delay=$3
 	shift 3
+	# Local policy, default off: ISOLATE_SSIDS holds exact SSIDs, one per
+	# line (SSIDs may contain spaces); each becomes --isolate-ssid.  A
+	# here-doc keeps the loop in this shell (no subshell, no globbing).
+	local iso cr
+	cr=$(printf '\r')
+	while IFS= read -r iso; do
+		iso=${iso%"$cr"}	# tolerate a CRLF-edited capagent.conf
+		[ -n "$iso" ] && set -- "$@" --isolate-ssid "$iso"
+	done <<ISO_END
+${ISOLATE_SSIDS:-}
+ISO_END
 	if [ -n "$instance" ]; then
 		procd_open_instance "$instance"
 	else

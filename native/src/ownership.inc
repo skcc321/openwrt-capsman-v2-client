@@ -42,6 +42,7 @@
  */
 
 #include "netifd_status.inc"
+#include "isolate.h"
 #include <fcntl.h>
 #include <sys/wait.h>
 
@@ -97,10 +98,20 @@ struct own_entry {
     uint32_t applied_hash;      /* body hash in the live phy config */
     uint32_t applied_cfg_hash;  /* hash of the configuration-relevant TLVs */
     uint16_t applied_len;       /* 0 = not in the live config */
+    int applied_iso;            /* ap_isolate the live hostapd was built with */
     uint8_t start[OWN_START_MAX];
 };
 
 static uint32_t own_cfg_hash(const uint8_t *b, uint16_t n);
+
+/* The live hostapd was built with another ap_isolate than the policy now asks
+ * for (the --isolate-ssid list changed since).  The 0x6016 body and its hashes
+ * are identical then, so adoption/replay must compare this bit too or it keeps
+ * the stale hostapd.  applied_iso is journaled (app_iso=). */
+static int own_row_iso_stale(const struct own_entry *e)
+{
+    return e->applied_iso != vap_start_isolated(e->start, e->start_len);
+}
 
 #define OWN_ORPHAN_GRACE_MS 10000u
 #define OWN_PHY_DEBOUNCE_MS 2000u
@@ -546,11 +557,12 @@ static int own_save(void)
             continue;
         fprintf(f, "port=%04x ifname=%s ifindex=%d owner=%s pid=%d "
                    "created=%d active=%d retiring=%d handed=%d app_len=%u app_hash=%08x "
+                   "app_iso=%d "
                    "bssid=%02x:%02x:%02x:%02x:%02x:%02x "
                    "vlan=%u freq=%u section=%s start=",
                 e->port, e->ifname, e->ifindex, own_owner_name(e->owner),
                 e->pid, e->created, e->active, e->retiring, e->handed_over,
-                e->applied_len, e->applied_hash,
+                e->applied_len, e->applied_hash, e->applied_iso,
                 e->bssid[0], e->bssid[1], e->bssid[2],
                 e->bssid[3], e->bssid[4], e->bssid[5],
                 e->vlan, e->freq, e->section[0] ? e->section : "-");
@@ -647,6 +659,8 @@ static void own_load(void)
                 tmp.applied_len = (uint16_t)atoi(val);
             } else if (!strcmp(key, "app_hash")) {
                 tmp.applied_hash = (uint32_t)strtoul(val, NULL, 16);
+            } else if (!strcmp(key, "app_iso")) {
+                tmp.applied_iso = atoi(val) ? 1 : 0;
             } else if (!strcmp(key, "created")) {
                 tmp.created = atoi(val) ? 1 : 0;
             } else if (!strcmp(key, "active")) {
@@ -682,6 +696,7 @@ static void own_load(void)
         uint16_t keep_len = e->start_len;
         memcpy(keep, e->start, sizeof(keep));
         e->owner = tmp.owner;
+        e->applied_iso = tmp.applied_iso;
         e->ifindex = tmp.ifindex;
         e->pid = tmp.retiring ? 0 : tmp.pid;
         e->created = tmp.created;
@@ -1175,7 +1190,8 @@ static uint32_t own_cfg_hash(const uint8_t *b, uint16_t n)
  * (the old restart loop). */
 static int own_row_missing(const struct own_entry *e)
 {
-    return e->start_len > 0 && e->applied_len == 0;
+    /* A hostapd built with another ap_isolate does not carry this row either. */
+    return e->start_len > 0 && (e->applied_len == 0 || own_row_iso_stale(e));
 }
 
 static void own_reconcile(const struct cfg *c)
@@ -1216,7 +1232,8 @@ static void own_reconcile(const struct cfg *c)
          * remaining live loop. */
         if (e->handed_over && e->start_len &&
             e->applied_len == e->start_len &&
-            e->applied_hash == own_body_hash(e->start, e->start_len)) {
+            e->applied_hash == own_body_hash(e->start, e->start_len) &&
+            !own_row_iso_stale(e)) {
             pid_t pp = vap_phy_pid_for_ifname(e->ifname);
             if (pp > 0) {
                 e->pid = (int)pp;
