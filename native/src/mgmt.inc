@@ -1218,6 +1218,10 @@ static void handle_201f(mbedtls_ssl_context *ssl, int port,
     fflush(stdout);
 }
 
+/* Stations whose open-system Auth/AssocReq hostapd answered locally in an
+ * external-auth (transition) BSS; see rsn_decide.h. */
+static struct psk_open_tab g_psk_open;
+
 /* ---- W6: 0x2019 manager Auth/Deauth/Action ------------------------- */
 /* 0x2019 subtype 11 is the manager's Auth response.  With hostapd owning the
  * air it has already answered, so it is discarded.  Subtypes 12 (Deauth) and
@@ -1269,6 +1273,16 @@ static void handle_2019(mbedtls_ssl_context *ssl, int port,
     int ext_tx = !mlme_owned && c->ext_auth_dir && hvp &&
                  hvp->ifname[0] && hvp->external_auth &&
                  hostapd_has_mgmt_tx();
+    /* Transition BSS, PSK station: hostapd already answered the open-system
+     * Auth and the AssocReq on air.  The manager's copies (RouterOS answers
+     * every station) would reach the station after it associated. */
+    if (!mlme_owned && ext_tx &&
+        psk_open_resp_is_dup(&g_psk_open, xp, fr, fl)) {
+        printf("0x2019 %s: PSK station in a transition BSS, hostapd "
+               "answered on air\n", st == 11 ? "auth-resp" : "assoc-resp");
+        fflush(stdout);
+        return;
+    }
     if (st == 11 && !mlme_owned && !ext_tx) {
         printf("0x2019 auth-resp: discarded (hostapd answered on air)\n");
         fflush(stdout);
@@ -1408,6 +1422,8 @@ static int ext_handle_assoc_resp(mbedtls_ssl_context *ssl, int port,
     vp = vap_by_ifindex(ifindex);
     if (ifindex <= 0 || !vp || !vp->external_auth || !hostapd_has_mgmt_tx())
         return 0;
+    /* PSK station in a transition BSS: hostapd's own AssocResp is on air. */
+    if (psk_open_has(&g_psk_open, xm_canon_port(port), fr + 4)) return 0;
     n = mlme_complete_assoc(fr, fl, out, sizeof(out));
     if (n < 0) return n;
     int r = ext_auth_mgmt_tx(c, ifindex, out, (size_t)n);
@@ -1538,10 +1554,19 @@ static void xm_on_mgmt(void *ctx, const struct extmux_vap *v,
     /* SAE/OWE: hostapd already sent the real Auth frames.  PSK, also a PSK
      * station in a transition BSS: supply the open-system Auth that hostapd
      * kept local. */
-    if (((fr[0] >> 4) & 0xf) == 0 &&
-        rsn_assoc_needs_open_auth(vp && vp->external_auth, fr, len))
-        send_open_auth_2018(x->ssl, v->port, fr + 16, fr + 10, freq, width,
-                            band);
+    if (((fr[0] >> 4) & 0xf) == 0 || ((fr[0] >> 4) & 0xf) == 2) {
+        int psk = rsn_assoc_needs_open_auth(vp && vp->external_auth, fr, len);
+        /* Reassoc: only track the station; reporting its Auth is a separate
+         * behaviour this change does not alter. */
+        if (psk && ((fr[0] >> 4) & 0xf) == 0)
+            send_open_auth_2018(x->ssl, v->port, fr + 16, fr + 10, freq,
+                                width, band);
+        if (vp && vp->external_auth && len >= 16)
+            psk_open_set(&g_psk_open, xm_canon_port(v->port), fr + 10, psk);
+    } else if (((fr[0] >> 4) & 0xf) == 11 && len >= 16) {
+        /* hostapd relays only the real SAE Auth: not a PSK exchange. */
+        psk_open_set(&g_psk_open, xm_canon_port(v->port), fr + 10, 0);
+    }
     mgmt_send_2018(x->ssl, v->port, fr, len, freq, width, band, 0, "ext");
 }
 

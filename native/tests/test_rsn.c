@@ -667,6 +667,82 @@ static void case_assoc_open_auth(void)
     assert(!rsn_assoc_needs_open_auth(1, NULL, 0));
 }
 
+
+/* A PSK station in a transition BSS is answered by hostapd; the manager's own
+ * Auth/Assoc responses for it must be recognisable and suppressed, without
+ * touching SAE stations or other ports. */
+static void case_psk_open_tab(void)
+{
+    static struct psk_open_tab t;
+    const uint8_t a[6] = {0x18, 0xfe, 0x34, 0xf8, 0x07, 0xd8};
+    const uint8_t b[6] = {0x18, 0xfe, 0x34, 0xf8, 0x07, 0xd9};
+
+    assert(!psk_open_has(&t, 0x0001, a));
+    psk_open_set(&t, 0x0001, a, 1);
+    psk_open_set(&t, 0x0001, a, 1);                 /* idempotent */
+    assert(psk_open_has(&t, 0x0001, a));
+    assert(!psk_open_has(&t, 0x0001, b));           /* other station */
+    assert(!psk_open_has(&t, 0x0101, a));           /* other BSS */
+    psk_open_set(&t, 0x0001, a, 0);                 /* re-associated via SAE */
+    assert(!psk_open_has(&t, 0x0001, a));
+    psk_open_set(&t, 0x0001, a, 0);                 /* clearing is harmless */
+
+    /* More stations than slots: newest ones are kept, no crash. */
+    for (int i = 0; i < 3 * PSK_OPEN_MAX; i++) {
+        uint8_t m[6] = {2, 0, 0, 0, (uint8_t)(i >> 8), (uint8_t)i};
+        psk_open_set(&t, 0x0001, m, 1);
+        assert(psk_open_has(&t, 0x0001, m));
+    }
+}
+
+static void case_psk_open_resp(void)
+{
+    static struct psk_open_tab t;
+    const uint8_t sta[6] = {0x18, 0xfe, 0x34, 0xf8, 0x07, 0xd8};
+    uint8_t fr[30] = {0};
+
+    memcpy(fr + 4, sta, 6);                         /* addr1 = STA */
+    fr[0] = 0xb0;                                   /* Auth, alg 0 */
+    assert(!psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));   /* unknown STA */
+    psk_open_set(&t, 1, sta, 1);
+    assert(psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    assert(!psk_open_resp_is_dup(&t, 2, fr, sizeof(fr)));   /* other BSS */
+    fr[24] = 3;                                     /* SAE Auth: keep */
+    assert(!psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    fr[24] = 0;
+    fr[0] = 0x10;                                   /* AssocResp */
+    assert(psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    fr[0] = 0x30;                                   /* ReassocResp */
+    assert(psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    fr[0] = 0xc0;                                   /* Deauth: a command */
+    assert(!psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    fr[0] = 0xd0;                                   /* Action: a command */
+    assert(!psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    fr[0] = 0x10;
+    psk_open_set(&t, 1, sta, 0);                    /* now an SAE station */
+    assert(!psk_open_resp_is_dup(&t, 1, fr, sizeof(fr)));
+    assert(!psk_open_resp_is_dup(&t, 1, fr, 25));   /* short frame */
+}
+
+/* ReassocReq: Current AP address shifts the IEs by 6 bytes. */
+static void case_reassoc_open_auth(void)
+{
+    uint8_t fr[128];
+    size_t len;
+    const uint8_t *ies[2] = { ie_psk, ie_sae };
+    const size_t il[2] = { sizeof(ie_psk), sizeof(ie_sae) };
+
+    for (int i = 0; i < 2; i++) {
+        memset(fr, 0, sizeof(fr));
+        fr[0] = 0x20;                               /* ReassocReq */
+        len = 34;
+        memcpy(fr + len, ies[i], il[i]);
+        len += il[i];
+        assert(rsn_assoc_needs_open_auth(1, fr, len) == (i == 0));
+    }
+    assert(!rsn_assoc_needs_open_auth(1, fr, 33));
+}
+
 int main(void)
 {
     case_psk();
@@ -687,6 +763,9 @@ int main(void)
     case_beacon_prot();
     case_truncation();
     case_assoc_open_auth();
+    case_psk_open_tab();
+    case_psk_open_resp();
+    case_reassoc_open_auth();
     puts("RSN decision (PSK/MFPC/MFPR/SAE/OWE/PSK256/EAP/FT): PASS");
     return 0;
 }
