@@ -151,7 +151,7 @@ static void rsn_vap_flags(const struct rsn_info *ri, int *local_owe,
  * PSK station still authenticates open-system and hostapd answers that Auth
  * locally, so the manager would only see the AssocReq.  The AKM the station
  * picked in its own RSN IE says which kind of Auth it used.  `fr` is the whole
- * AssocReq frame (24-byte header, capabilities, listen interval, then IEs);
+ * (Re)AssocReq frame (24-byte header, capabilities, listen interval, [current AP], then IEs);
  * without a parsable RSN IE the BSS-wide flag decides.  Only the SAE/OWE AKMs
  * this CAP configures are recognised as relayed; any other AKM is treated as
  * open-system. */
@@ -159,11 +159,76 @@ static int rsn_assoc_needs_open_auth(int vap_external_auth, const uint8_t *fr,
                                      size_t len)
 {
     struct rsn_info ri;
+    size_t ie;
 
     if (!vap_external_auth) return 1;
-    if (!fr || len < 28) return 0;
-    rsn_parse(fr + 28, len - 28, &ri);
+    /* AssocReq: IEs after capab+listen (28); ReassocReq adds the 6-byte
+     * Current AP address (34). */
+    ie = (fr && len >= 1 && ((fr[0] >> 4) & 0xf) == 2) ? 34 : 28;
+    if (!fr || len < ie) return 0;
+    rsn_parse(fr + ie, len - ie, &ri);
     return ri.valid && !ri.akm_sae && !ri.akm_owe;
+}
+
+/* Stations that authenticated open-system in a BSS whose Auth the manager
+ * otherwise owns (transition BSS: SAE/OWE offered).  hostapd answers such a
+ * station's Auth and Association Request locally, exactly as in a PSK-only BSS;
+ * the manager's own Auth/Assoc responses for it (0x2019 subtype 11, 0x6019)
+ * are duplicates that must not go on air, or the station sees a second Auth
+ * and Assoc-Resp after it already associated and the 4-way never completes.
+ * Keyed by (port, MAC); a small ring is enough, entries are rewritten by
+ * every Association Request and dropped by a relayed SAE/OWE Auth. */
+#define PSK_OPEN_MAX 32
+struct psk_open_tab {
+    struct { int used; uint16_t port; uint8_t mac[6]; } e[PSK_OPEN_MAX];
+    unsigned next;
+};
+
+static int psk_open_find(const struct psk_open_tab *t, uint16_t port,
+                         const uint8_t mac[6])
+{
+    for (int i = 0; i < PSK_OPEN_MAX; i++)
+        if (t->e[i].used && t->e[i].port == port &&
+            !memcmp(t->e[i].mac, mac, 6))
+            return i;
+    return -1;
+}
+
+static int psk_open_has(const struct psk_open_tab *t, uint16_t port,
+                        const uint8_t mac[6])
+{
+    return psk_open_find(t, port, mac) >= 0;
+}
+
+static void psk_open_set(struct psk_open_tab *t, uint16_t port,
+                         const uint8_t mac[6], int on)
+{
+    int i = psk_open_find(t, port, mac);
+
+    if (!on) {
+        if (i >= 0) t->e[i].used = 0;
+        return;
+    }
+    if (i < 0) {
+        i = (int)(t->next++ % PSK_OPEN_MAX);
+        t->e[i].used = 1;
+        t->e[i].port = port;
+        memcpy(t->e[i].mac, mac, 6);
+    }
+}
+
+/* Is the manager's management frame `fr` (0x2019 body, subtype in FC) a
+ * duplicate of what hostapd already answered on air for a PSK station?  Only
+ * the open-system Auth response (alg 0; an SAE Auth is alg 3 and is the one
+ * real answer) and the (Re)AssocResp qualify. */
+static int psk_open_resp_is_dup(const struct psk_open_tab *t, uint16_t port,
+                                const uint8_t *fr, size_t len)
+{
+    int st;
+
+    if (!fr || len < 26 || !psk_open_has(t, port, fr + 4)) return 0;
+    st = (fr[0] >> 4) & 0xf;
+    return (st == 11 && fr[24] == 0 && fr[25] == 0) || st == 1 || st == 3;
 }
 
 /* Turn a parsed IE into the hostapd decision.  sae_override is false when
