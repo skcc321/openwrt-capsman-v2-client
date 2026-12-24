@@ -1,0 +1,50 @@
+#!/bin/sh
+# capagent-uci-cleanup — undo what the capagent uci-defaults added, on package
+# removal (called from prerm; never on upgrade).
+#
+# The uci-defaults scripts record what they added in the state file.  Each item
+# is removed only while it still looks exactly as the defaults left it; a zone
+# or option the operator edited, extended or referenced is theirs and is kept.
+# Anything that was already present before the package is never recorded.
+
+STATE=${CAPAGENT_UCI_STATE:-/etc/cap/uci-defaults.state}
+[ -f "$STATE" ] || exit 0
+
+reload_fw=0
+zone_untouched() {
+	local want got refs
+	want=$(printf '%s\n' \
+		"firewall.capvlan=zone" \
+		"firewall.capvlan.name='capvlan'" \
+		"firewall.capvlan.device='br-vlan*'" \
+		"firewall.capvlan.input='ACCEPT'" \
+		"firewall.capvlan.output='ACCEPT'" \
+		"firewall.capvlan.forward='REJECT'" | sort)
+	got=$(uci -q show firewall.capvlan | sort)
+	[ "$got" = "$want" ] || return 1
+	# any other section naming the zone (forwarding, rule, redirect) is the operator's
+	refs=$(uci -q show firewall | grep "='capvlan'" | grep -vc '^firewall\.capvlan\.name=')
+	[ "$refs" -eq 0 ]
+}
+
+if grep -qx 'zone=capvlan' "$STATE" && zone_untouched; then
+	uci -q delete firewall.capvlan && uci -q commit firewall && reload_fw=1
+fi
+
+before=$(sed -n 's/^reqopts_before=//p' "$STATE")
+after=$(sed -n 's/^reqopts_after=//p' "$STATE")
+if [ -n "$after" ] && [ "$(uci -q get network.wan.reqopts)" = "$after" ]; then
+	if [ -n "$before" ]; then
+		uci -q set network.wan.reqopts="$before"
+	else
+		uci -q delete network.wan.reqopts
+	fi
+	uci -q commit network
+fi
+
+rm -f "$STATE"
+# the running firewall still has the zone; the wan option only matters at the next lease
+if [ "$reload_fw" = 1 ] && [ -x /etc/init.d/firewall ]; then
+	/etc/init.d/firewall reload >/dev/null 2>&1
+fi
+exit 0

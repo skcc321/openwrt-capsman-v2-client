@@ -43,6 +43,7 @@ want 755 etc/init.d/capagent
 # etc/init.d/capagent runs this wait-and-exec wrapper only if it is installed.
 want 755 usr/sbin/capagent-preflight
 want 600 etc/cap/capagent.conf
+want 755 usr/sbin/capagent-uci-cleanup
 want 755 etc/uci-defaults/98-cap-dhcp138
 want 755 etc/uci-defaults/99-cap-firewall
 want 755 etc/udhcpc.user.d/99-cap-dhcp138
@@ -57,6 +58,11 @@ fi
 cmp -s "$root/openwrt/capagent/files/capagent-preflight" \
 	"$tmp/dest/usr/sbin/capagent-preflight" || {
 	echo "FAIL installed preflight differs from files/capagent-preflight"
+	fail=1
+}
+# prerm must call the cleanup on removal only (never on upgrade)
+grep -q 'capagent-uci-cleanup' "$root/openwrt/capagent/Makefile" || {
+	echo "FAIL prerm does not call capagent-uci-cleanup"
 	fail=1
 }
 exit $fail

@@ -51,6 +51,8 @@ endef
 define Package/capagent/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || [ "$${PKG_UPGRADE}" = 1 ] || { /etc/init.d/capagent stop; /etc/init.d/capagent retire; } || true
+# removal only: take back what the uci-defaults added (and only if unchanged)
+[ -n "$${IPKG_INSTROOT}" ] || [ "$${PKG_UPGRADE}" = 1 ] || /usr/sbin/capagent-uci-cleanup || true
 exit 0
 endef
 
@@ -78,6 +80,8 @@ define Package/capagent/install
 	# option 138 request that makes MANAGER=auto work on a clean image
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/99-cap-firewall $(1)/etc/uci-defaults/99-cap-firewall
+	# prerm helper: removes exactly what those two added, if still unchanged
+	$(INSTALL_BIN) ./files/capagent-uci-cleanup $(1)/usr/sbin/capagent-uci-cleanup
 	$(INSTALL_BIN) ./files/98-cap-dhcp138 $(1)/etc/uci-defaults/98-cap-dhcp138
 	# lease hook: decode option 138 into /tmp/cap-manager
 	$(INSTALL_DIR) $(1)/etc/udhcpc.user.d

@@ -5,7 +5,8 @@
 # Gates, in order:
 #   1. at least one ieee80211 phy is registered (driver/module loaded)
 #   2. ubus/netifd are answering
-#   3. the discovery interface has carrier and (by default) an IPv4 address,
+#   3. the discovery interface (when it is configured in /etc/config/network)
+#      has carrier and (by default) an IPv4 address,
 #      i.e. DHCP has completed — on the measured mt7621 boot the WAN lease
 #      can arrive ~130 s after S95
 #   4. hostapd's global control socket exists (split-MAC / external RSN)
@@ -47,6 +48,10 @@ have_ubus() {
 }
 
 have_iface() {
+	# An interface that is not configured at all (a router without WAN) can
+	# never come up: do not spend WAIT_TIMEOUT on it.  Configured but down
+	# (cable out, no lease yet) is still waited for.
+	command -v uci >/dev/null 2>&1 && [ -z "$(uci -q get "network.$WAIT_IF")" ] && return 0
 	if [ -r "/sys/class/net/$WAIT_IF/carrier" ] && \
 	   [ "$(cat "/sys/class/net/$WAIT_IF/carrier" 2>/dev/null)" = 0 ]; then
 		return 1

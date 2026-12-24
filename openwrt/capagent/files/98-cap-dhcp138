@@ -1,16 +1,26 @@
 #!/bin/sh
 # Ask the DHCP client for option 138 (the CAPsMAN manager address) so that
 # MANAGER=auto works on a zero-touch image with no baked address.
-[ -f /etc/config/network ] || exit 0
+#
+# What this adds is recorded in the state file so that removing the package
+# (capagent-uci-cleanup, run from prerm) takes back exactly that and no more.
+[ -f "${UCI_CONFIG_DIR:-/etc/config}/network" ] || exit 0
+STATE=${CAPAGENT_UCI_STATE:-/etc/cap/uci-defaults.state}
 
 have=$(uci -q get network.wan.reqopts)
 case " $have " in
 *" 138 "*) exit 0 ;;
 esac
 if [ -n "$have" ]; then
-	uci -q set network.wan.reqopts="$have 138"
+	new="$have 138"
 else
-	uci -q set network.wan.reqopts="138"
+	new="138"
 fi
+uci -q set network.wan.reqopts="$new"
 uci -q commit network
+mkdir -p "$(dirname "$STATE")"
+{
+	grep -v '^reqopts_' "$STATE" 2>/dev/null
+	printf 'reqopts_before=%s\nreqopts_after=%s\n' "$have" "$new"
+} > "$STATE.new" && mv "$STATE.new" "$STATE"
 exit 0

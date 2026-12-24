@@ -7,7 +7,8 @@
 # station can associate and be authorized yet no DHCP/ping reaches the router.
 # A wildcard device zone is supported by fw4, so one section covers every VLAN
 # the manager may use.
-[ -f /etc/config/firewall ] || exit 0
+[ -f "${UCI_CONFIG_DIR:-/etc/config}/firewall" ] || exit 0
+STATE=${CAPAGENT_UCI_STATE:-/etc/cap/uci-defaults.state}
 uci -q get firewall.capvlan >/dev/null && exit 0
 
 uci set firewall.capvlan=zone
@@ -17,4 +18,7 @@ uci set firewall.capvlan.input='ACCEPT'
 uci set firewall.capvlan.output='ACCEPT'
 uci set firewall.capvlan.forward='REJECT'
 uci commit firewall
+# record that this zone is ours (capagent-uci-cleanup removes it only then)
+mkdir -p "$(dirname "$STATE")"
+{ grep -v '^zone=' "$STATE" 2>/dev/null; echo zone=capvlan; } > "$STATE.new" && mv "$STATE.new" "$STATE"
 exit 0
