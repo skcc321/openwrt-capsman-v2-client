@@ -581,6 +581,15 @@ static void createvap_response(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
         if (known >= 0 && g_vmap[r][known].used &&
             memcmp(g_vmap[r][known].bssid, mac, 6)) {
             memcpy(bssid, g_vmap[r][known].bssid, 6);
+        } else if (vp->used && !memcmp(vp->bssid, mac, 6)) {
+            /* A live VAP (restored after a restart, or a repeated create)
+             * already carries the manager's address: the ledger would see
+             * it as taken by this very netdev and move the BSS elsewhere.
+             * Keep its index claimed so a later allocation cannot pick it. */
+            memcpy(bssid, mac, 6);
+            uint8_t base[6];
+            if (phy_is_mt76x02(phy) && phy_base_mac(phy, base) == 0)
+                g_bss_used[r] |= (uint8_t)(1u << bss_idx_of(base, mac));
         } else {
             vap_bssid_alloc(phy, mac, bssid);
             vapid_set_bssid(phy, mac, bssid);

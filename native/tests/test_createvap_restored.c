@@ -21,13 +21,28 @@ static __attribute__((noinline)) ssize_t fixture_sendto(int fd, const void *buf,
 static FILE *fixture_fopen(const char *path, const char *mode);
 static int fixture_tls_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len);
 #define sendto fixture_sendto
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdarg.h>
+#include <sys/ioctl.h>
+static DIR *fixture_opendir(const char *path);
+static int fixture_ioctl(int fd, unsigned long req, ...);
+static ssize_t fixture_readlink(const char *path, char *buf, size_t len);
 #define fopen fixture_fopen
+#define opendir fixture_opendir
+#define readlink fixture_readlink
+#define ioctl fixture_ioctl
 #define mbedtls_ssl_write fixture_tls_write
 #define main capagent_unused_main
 #include "../capagent.c"
 #undef main
 #undef sendto
 #undef fopen
+#undef opendir
+#undef readlink
+#undef ioctl
 #undef mbedtls_ssl_write
 
 #define NRADIO 2
@@ -36,12 +51,29 @@ static char live_if[NRADIO][32], live_index[NRADIO][16], live_address[NRADIO][24
 static unsigned char create_reply[BODY_MAX + 16];
 static size_t create_reply_len;
 
-/* Serve /sys/class/net/<if>/{ifindex,address} for the restored interfaces
- * only; every other path is absent. */
+/* Radio MT76 is an mt76x02 (MT7612E) radio: its BSS addresses come from the
+ * driver's index plan, which is where a kept BSS could be moved to another
+ * BSSID.  Radio 0 is a plain driver. */
+#define MT76 1
+static char fixture_netdir[64];
+
+/* Serve /sys/class/net/<if>/{ifindex,address,phy80211/index} for the restored
+ * interfaces and the mt76x02 radio's base address and address plan; every
+ * other path is absent. */
 static FILE *fixture_fopen(const char *path, const char *mode)
 {
     char name[128];
     assert(!strcmp(mode, "r"));
+    if (!strcmp(path, "/sys/class/ieee80211/phy1/macaddress"))
+        return fmemopen((void *)"00:00:00:00:00:02\n", 18, "r");
+    if (!strcmp(path, "/sys/class/ieee80211/phy1/addresses"))
+        return fmemopen((void *)
+            "00:00:00:00:00:02\n02:00:00:00:00:02\n06:00:00:00:00:02\n"
+            "0a:00:00:00:00:02\n0e:00:00:00:00:02\n12:00:00:00:00:02\n"
+            "16:00:00:00:00:02\n1a:00:00:00:00:02\n", 144, "r");
+    snprintf(name, sizeof(name), "/sys/class/net/%s/phy80211/index", live_if[MT76]);
+    if (live_if[MT76][0] && !strcmp(path, name))
+        return fmemopen((void *)"1\n", 2, "r");
     for (int r = 0; r < NRADIO; r++) {
         snprintf(name, sizeof(name), "/sys/class/net/%s/ifindex", live_if[r]);
         if (live_if[r][0] && !strcmp(path, name))
@@ -52,6 +84,38 @@ static FILE *fixture_fopen(const char *path, const char *mode)
     }
     errno = ENOENT;
     return NULL;
+}
+
+/* The interface list of the mt76x02 radio's BSS ledger: one empty file per
+ * live interface in a scratch directory. */
+static DIR *fixture_opendir(const char *path)
+{
+    return opendir(strcmp(path, "/sys/class/net") ? path : fixture_netdir);
+}
+
+/* Count address changes of a live interface (SIOCSIFHWADDR); nothing real is
+ * touched, every other request is passed through. */
+static int g_hwaddr_sets;
+static int fixture_ioctl(int fd, unsigned long req, ...)
+{
+    va_list ap;
+    void *arg;
+    va_start(ap, req);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+    if (req == SIOCSIFHWADDR) { g_hwaddr_sets++; return 0; }
+    return ioctl(fd, req, arg);
+}
+
+static ssize_t fixture_readlink(const char *path, char *buf, size_t len)
+{
+    static const char driver[] = "../../../bus/pci/drivers/mt76x2e";
+    if (!strcmp(path, "/sys/class/ieee80211/phy1/device/driver")) {
+        assert(len >= sizeof(driver) - 1);
+        memcpy(buf, driver, sizeof(driver) - 1);
+        return (ssize_t)sizeof(driver) - 1;
+    }
+    return readlink(path, buf, len);
 }
 
 static int fixture_tls_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t len)
@@ -130,6 +194,15 @@ int main(void)
         assert(g_vap[r][0].used && !g_vmap[r][0].used);
     }
 
+    /* The scratch "/sys/class/net": one entry per live interface. */
+    snprintf(fixture_netdir, sizeof(fixture_netdir), "/tmp/createvap-net.XXXXXX");
+    assert(mkdtemp(fixture_netdir));
+    for (unsigned r = 0; r != NRADIO; r++) {
+        char p[128];
+        snprintf(p, sizeof(p), "%s/%s", fixture_netdir, live_if[r]);
+        assert(close(creat(p, 0600)) == 0);
+    }
+
     for (unsigned r = 0; r != NRADIO; r++) {
         const uint8_t mac[6] = {2, 0, 0, 0, 0, (uint8_t)(r + 1)};
         const struct own_entry saved = g_own[r];
@@ -149,10 +222,22 @@ int main(void)
 
         /* The restored BSS is rebound in place, and a repeat is idempotent. */
         vap_before = g_vap[r][0];
+        /* A fresh process: the BSS ledger of the radio starts empty, so the
+         * first create after the restart is the one that decides. */
+        g_bss_seeded[r] = 0;
+        g_bss_used[r] = 0;
         for (int attempt = 0; attempt < 2; attempt++) {
             create(&c, (int)r, mac);
             assert_create_reply(mac, 0, (uint32_t)saved.ifindex);
             assert(vapid_lookup((int)r, mac) == 0);
+            /* The live BSS keeps the address it carries: the mt76x02 index
+             * plan must not move it (that takes the interface down and
+             * changes its BSSID under a running hostapd). */
+            assert(!memcmp(g_vmap[r][0].bssid, mac, 6));
+            /* ... and its interface address is never rewritten. */
+            assert(g_hwaddr_sets == 0);
+            /* The kept address stays claimed in the radio's index plan. */
+            assert(r != MT76 || (g_bss_used[r] & 2u));
             assert(g_own[r].used && g_own[r].active && g_own[r].owner == OWN_CAPAGENT);
             assert(g_own[r].ifindex == saved.ifindex);
             assert(g_vap[r][0].used && g_vap[r][0].extfd == relay[r][0]);
@@ -189,6 +274,12 @@ int main(void)
         close(relay[r][1]);
         g_vap[r][0].extfd = -1;
     }
+    for (unsigned r = 0; r != NRADIO; r++) {
+        char p[128];
+        snprintf(p, sizeof(p), "%s/%s", fixture_netdir, live_if[r]);
+        unlink(p);
+    }
+    rmdir(fixture_netdir);
     puts("CREATEVAP for restored BSS (empty session map): PASS");
     return 0;
 }
