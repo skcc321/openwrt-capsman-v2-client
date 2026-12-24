@@ -957,7 +957,7 @@ static void ext_auth_service(mbedtls_ssl_context *ssl, struct dc_ctx *dc,
 /* Drive hostapd's ieee802_1x_set_authorized() through its ctrl socket. */
 static int hostapd_ctrl(const char *dir, const char *ifname, const char *cmd)
 {
-    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un sa;
     char path[128];
     int r;
@@ -1459,7 +1459,7 @@ static int cap_hostapd_ctrl(const struct cfg *c, const char *ifname,
 
     if (!dir || !ifname || !cmd || !reply || rlen < 2) return -1;
     snprintf(path, sizeof(path), "%s/%s", dir, ifname);
-    fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     memset(&src, 0, sizeof(src));
     src.sun_family = AF_UNIX;

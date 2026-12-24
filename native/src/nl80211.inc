@@ -102,7 +102,7 @@ static int nl_send_ack(int fd, struct nl_buf *m)
 
 static int nl_open_socket(void)
 {
-    int fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
     if (fd < 0) return -1;
     struct sockaddr_nl sa;
     memset(&sa, 0, sizeof(sa));

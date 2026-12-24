@@ -294,7 +294,7 @@ static int dp_add_fd(int ifindex, struct vap *v)
     if (ifindex <= 0 || g_ndp >= (int)(sizeof(g_dp)/sizeof(g_dp[0]))) return -1;
     for (int i = 0; i < g_ndp; i++)
         if (g_dp[i].ifindex == ifindex) return 0;
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    int fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
     if (fd < 0) return -1;
     struct sockaddr_ll sll;
     memset(&sll, 0, sizeof(sll));
@@ -330,7 +330,7 @@ static void set_if_mtu(const char *ifname, int mtu)
     nl = strlen(ifname);
     if (nl >= IFNAMSIZ) return;
 
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return;
     memset(&ifr, 0, sizeof(ifr));
     memcpy(ifr.ifr_name, ifname, nl + 1);
@@ -421,7 +421,7 @@ static int l2_send(int ifindex, const uint8_t *frame, size_t len)
     struct sockaddr_ll sll;
     if (ifindex <= 0 || len < 14 || len > 1560) return -1;
     if (g_dp_txfd < 0) {
-        g_dp_txfd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+        g_dp_txfd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
         if (g_dp_txfd < 0) return -1;
     }
     memset(&sll, 0, sizeof(sll));

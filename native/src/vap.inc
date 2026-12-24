@@ -472,7 +472,7 @@ static void vap_bridge_if_present(const char *ifname, unsigned vlan,
         int rc = vap_bridge_create(br);
         if (rc == 0) {
             struct ifreq ifr;
-            int fd = socket(AF_INET, SOCK_DGRAM, 0);
+            int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
             if (fd >= 0) {
                 memset(&ifr, 0, sizeof(ifr));
                 snprintf(ifr.ifr_name, IFNAMSIZ, "%s", br);

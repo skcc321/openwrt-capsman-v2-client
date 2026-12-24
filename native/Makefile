@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -159,6 +159,13 @@ hostapd-cgroup-test: tests/test_hostapd_cgroup.c $(SRCS) $(HDRS)
 	    tests/test_hostapd_cgroup.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	$(W53_TEST_DIR)/test_hostapd_cgroup
 
+cloexec-test: tests/test_cloexec.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Isrc \
+	    -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_cloexec \
+	    tests/test_cloexec.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	$(W53_TEST_DIR)/test_cloexec
+
 # Linux-host regression using real child processes and Unix datagrams.
 .PHONY: sigterm-test
 sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
@@ -178,4 +185,4 @@ clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test
+.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test

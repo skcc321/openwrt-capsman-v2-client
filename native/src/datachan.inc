@@ -248,7 +248,7 @@ static int dc_open(struct dc_ctx *d, uint16_t port)
     int one = 1;
 
     d->af = (d->peer_len && d->peer.ss_family == AF_INET) ? AF_INET : AF_INET6;
-    d->fd = socket(d->af, SOCK_DGRAM, 0);
+    d->fd = socket(d->af, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (d->fd < 0) return -1;
     setsockopt(d->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
