@@ -48,8 +48,8 @@ have_ubus() {
 }
 
 have_iface() {
-	# An interface that is not configured at all (a router without WAN) can
-	# never come up: do not spend WAIT_TIMEOUT on it.  Configured but down
+	# An interface that is not in /etc/config/network (a router without WAN)
+	# will not come up (dynamic child interfaces such as wan6 are not covered): do not spend WAIT_TIMEOUT on it.  Configured but down
 	# (cable out, no lease yet) is still waited for.
 	command -v uci >/dev/null 2>&1 && [ -z "$(uci -q get "network.$WAIT_IF")" ] && return 0
 	if [ -r "/sys/class/net/$WAIT_IF/carrier" ] && \

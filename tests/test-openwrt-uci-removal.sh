@@ -26,7 +26,9 @@ db=$UCI_DB; touch "$db"
 cmd=$1; shift
 case "$cmd" in
 get) v=$(grep -m1 "^$1=" "$db") || exit 1; printf '%s\n' "${v#*=}" ;;
-set) k=${1%%=*}; v=${1#*=}; grep -v "^$k=" "$db" > "$db.n"; printf '%s=%s\n' "$k" "$v" >> "$db.n"; mv "$db.n" "$db" ;;
+set) k=${1%%=*}; v=${1#*=}
+	case "$k" in *.*.*) grep -q "^${k%.*}=" "$db" || { echo "uci: Entry not found" >&2; exit 1; } ;; esac
+	grep -v "^$k=" "$db" > "$db.n"; printf '%s=%s\n' "$k" "$v" >> "$db.n"; mv "$db.n" "$db" ;;
 delete) grep -v -e "^$1=" -e "^$1\\." "$db" > "$db.n"; mv "$db.n" "$db" ;;
 commit) echo "$1" >> "$db.commits" ;;
 show) p=$1
@@ -92,6 +94,14 @@ defaults
 cleanup
 eq "pre-existing zone kept"          "$(get firewall.capvlan)" zone
 eq "pre-existing reqopts kept"       "$(get network.wan.reqopts)" 138
+
+# 6b. no wan section at all (router without WAN): nothing added, nothing recorded
+reset; printf 'network.lan=interface\n' > "$UCI_DB"
+defaults
+[ ! -e "$CAPAGENT_UCI_STATE" ] || ! grep -q '^reqopts_' "$CAPAGENT_UCI_STATE" && ok "no wan: nothing recorded" || bad "no wan: reqopts recorded"
+uci set network.wan=interface; uci set network.wan.reqopts=138   # operator adds wan later
+cleanup
+eq "operator's own reqopts kept"     "$(get network.wan.reqopts)" 138
 
 # 7. package installed on a unit never recorded (older package): no-op
 reset; seed_net; uci set network.wan.reqopts=138; rm -f "$CAPAGENT_UCI_STATE"

@@ -60,9 +60,11 @@ cmp -s "$root/openwrt/capagent/files/capagent-preflight" \
 	echo "FAIL installed preflight differs from files/capagent-preflight"
 	fail=1
 }
-# prerm must call the cleanup on removal only (never on upgrade)
-grep -q 'capagent-uci-cleanup' "$root/openwrt/capagent/Makefile" || {
-	echo "FAIL prerm does not call capagent-uci-cleanup"
+# prerm must call the cleanup on removal only: guarded against upgrade and image build
+prerm=$(sed -n '/^define Package\/capagent\/prerm/,/^endef/p' "$root/openwrt/capagent/Makefile")
+printf '%s\n' "$prerm" | grep 'capagent-uci-cleanup' | grep -q 'PKG_UPGRADE.*= 1' &&
+printf '%s\n' "$prerm" | grep 'capagent-uci-cleanup' | grep -q 'IPKG_INSTROOT' || {
+	echo "FAIL prerm does not call capagent-uci-cleanup behind the upgrade and IPKG_INSTROOT guards"
 	fail=1
 }
 exit $fail

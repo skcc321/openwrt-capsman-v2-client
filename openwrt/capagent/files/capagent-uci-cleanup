@@ -29,6 +29,8 @@ zone_untouched() {
 
 if grep -qx 'zone=capvlan' "$STATE" && zone_untouched; then
 	uci -q delete firewall.capvlan && uci -q commit firewall && reload_fw=1
+elif grep -qx 'zone=capvlan' "$STATE"; then
+	logger -t capagent "firewall zone capvlan was changed or is referenced: kept"
 fi
 
 before=$(sed -n 's/^reqopts_before=//p' "$STATE")

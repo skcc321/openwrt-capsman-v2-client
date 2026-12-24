@@ -7,6 +7,8 @@
 [ -f "${UCI_CONFIG_DIR:-/etc/config}/network" ] || exit 0
 STATE=${CAPAGENT_UCI_STATE:-/etc/cap/uci-defaults.state}
 
+# no wan section (a router without WAN): nothing to add, nothing to record
+uci -q get network.wan >/dev/null || exit 0
 have=$(uci -q get network.wan.reqopts)
 case " $have " in
 *" 138 "*) exit 0 ;;
@@ -16,8 +18,7 @@ if [ -n "$have" ]; then
 else
 	new="138"
 fi
-uci -q set network.wan.reqopts="$new"
-uci -q commit network
+uci -q set network.wan.reqopts="$new" && uci -q commit network || exit 0
 mkdir -p "$(dirname "$STATE")"
 {
 	grep -v '^reqopts_' "$STATE" 2>/dev/null
