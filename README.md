@@ -538,8 +538,12 @@ BSSID. After changing `COUNTRY`, `LOCAL_OWE`, `KEEP_SEC`, `RUN_TAG`, the
 ext-auth/control directories, `VAP_STATE` or the radio set, use `stop` then
 `start` (a restart would keep the old hostapd, and after a path change would
 leave it unmanaged). Do the same after clearing `VAP_MTU` or disabling the
-datapath bridge, because the adopted netdev keeps its MTU. A package
-upgrade restarts through procd and releases the hostapds like a plain stop.
+datapath bridge, because the adopted netdev keeps its MTU. Use `stop` then
+`start` too after upgrading `hostapd`/`wpad` (a restart would keep the old
+executable, which a later `stop` then refuses to stop) and after switching
+`WIRELESS_OWNER` to `legacy` (a later `stop` leaves adopted hostapds
+running). A package upgrade restarts through procd and releases the hostapds
+like a plain stop.
 
 `APPLY=yes` only acts when the manager sends an optional `0x77` configuration
 tree; stock RouterOS 7.25.1 does not. The SSID/RSN in `0x6016` is received and

@@ -487,14 +487,19 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
     check(own_save() == 0, "save applied replay fixture");
     own_restore_vaps(&T);
     own_service(&T);
-    int stayed = 1;
+    int stayed = 1, created_kept = 1;
     for (int w = 0; w < 4; w++) {
         body[7] = '0' + w;
         own_note_start(&T, base + w, body, sizeof(body), NULL, idx[w], 1);
         struct own_entry *e = own_by_port(base + w);
         stayed &= e && e->owner == OWN_CAPAGENT && e->pid == pid[w] &&
                   e->ifindex == idx[w];
+        created_kept &= e && e->created;
     }
+    /* Adopting a live pidfile must not forget that the journal says capagent
+     * created the netdev: package removal retires only created rows. */
+    check(created_kept, per_vap ? "5 GHz restore keeps the journal's created flag"
+                                : "2.4 GHz restore keeps the journal's created flag");
     check(stayed && g_starts == 0, per_vap ? "5 GHz unchanged reconnect keeps all BSSes"
                                           : "2.4 GHz unchanged reconnect keeps all BSSes");
 
