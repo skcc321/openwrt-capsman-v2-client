@@ -844,8 +844,12 @@ static uint32_t vap_replay_cfg_hash(const struct own_entry *e)
     if (master < 0) return 0;
     const struct own_entry *chan = &g_own[master];
     int per_vap = vap_pervap_wanted(phy);
+    /* Per-VAP rows and the shared phy's master are expected not handed
+     * over.  A shared phy's secondary is either handed over or, when
+     * hostapd keeps its netdev ("keeping phyN-apM ... for hostapd"), not:
+     * both are the same process and carry the same proof. */
     if (chan->owner != OWN_CAPAGENT ||
-        e->handed_over != (!per_vap && e != chan) ||
+        ((per_vap || e == chan) && e->handed_over) ||
         e->applied_to.context != vap_replay_context(e, chan, per_vap) ||
         e->pid != (per_vap ? vap_pervap_pid(e->ifname) : vap_phy_pid(phy)))
         return 0;
