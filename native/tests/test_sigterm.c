@@ -339,6 +339,8 @@ static int test_handoff_window(void)
 
 int main(int argc, char **argv)
 {
+    /* Never move the fixture processes out of the host's cgroup. */
+    assert(setenv("CAPAGENT_CGROUP_PROCS", "/dev/null", 1) == 0);
     if (!strcmp(argv[0], "hostapd")) {
         if (getenv("CAP_TEST_REWRITE_TITLE")) {
             char path[128], pidfile[128];

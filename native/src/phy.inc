@@ -726,6 +726,28 @@ static int vap_pervap_prepare(int phy, struct own_entry *e)
     return idx;
 }
 
+/* Leave the supervisor's cgroup before exec.  procd (2026.12+) runs every
+ * service instance in /sys/fs/cgroup/services/<name>/<instance> and writes
+ * cgroup.kill when the instance exits for ANY reason (SIGKILL crash, respawn,
+ * stop, restart), which would also kill the hostapd children that the next
+ * capagent is meant to adopt.  A hostapd moved to the root cgroup survives
+ * its agent, so a stop is carried out by the running agent's own bookkeeping
+ * (vap_stop_hostapds), no longer by procd's cgroup kill.
+ * Without cgroup2 the open fails with ENOENT and nothing changes.  Only
+ * open/write/close and getenv, safe between fork and exec in this
+ * single-threaded process.  Returns 0 or the errno of a failed move.
+ * CAPAGENT_CGROUP_PROCS is a test override of the root cgroup.procs path. */
+static int vap_leave_service_cgroup(void)
+{
+    const char *p = getenv("CAPAGENT_CGROUP_PROCS");
+    int fd = open((p && *p) ? p : "/sys/fs/cgroup/cgroup.procs",
+                  O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : errno;
+    int err = write(fd, "0", 1) == 1 ? 0 : errno;   /* 0 = the calling process */
+    close(fd);
+    return err;
+}
+
 static pid_t vap_pervap_fork(const char *conf, const char *pidf,
                              const char *logf, const struct hostapd_ctrl *ctrl)
 {
@@ -746,8 +768,12 @@ static pid_t vap_pervap_fork(const char *conf, const char *pidf,
     }
     signal(SIGTERM, SIG_DFL);
     sigprocmask(SIG_SETMASK, &old, NULL);
+    int cg = vap_leave_service_cgroup();
     int fd = open(logf, O_CREAT | O_WRONLY | O_TRUNC, 0600);
     if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+    /* A failed move would silently bring back the cgroup kill of adoptees. */
+    if (cg) dprintf(2, "capagent: cannot leave the service cgroup: %s\n",
+                    strerror(cg));
     if (getenv("CAPAGENT_HOSTAPD_DEBUG"))
         execl(hostapd_exe_path(), "hostapd", "-dd", "-P", pidf, conf,
               (char *)NULL);
