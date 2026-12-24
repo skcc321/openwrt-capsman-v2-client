@@ -588,6 +588,12 @@ int main(int argc, char **argv)
     }
     int remaining = 0;
     if (pre_exited) assert(access(pids[1], F_OK) == 0);
+    /* A hostapd whose TERM was refused (replaced pidfile, rebound socket) or
+     * ignored (stuck) must not outlive the stop: it is no longer in the
+     * service cgroup, so nothing else would kill it.  The stop still reports
+     * the incomplete shutdown. */
+    for (int i = 0; i < 2; i++)
+        assert(!(stuck || replaced || rebound) || !own_pid_alive(children[i]));
     for (int i = 0; i < 2; i++) {
         if (access(sockets[i], F_OK) == 0) {
             remaining |= 1 << i;
@@ -626,7 +632,7 @@ int main(int argc, char **argv)
     int incomplete = stuck || replaced || rebound || dirty || pre_exited;
     assert(remaining == (incomplete ? 2 : 0));
     assert(WIFEXITED(status) && WEXITSTATUS(status) == incomplete);
-    assert(zero_pid_rows == (stuck || replaced || rebound || pre_exited ? 1 : 2));
+    assert(zero_pid_rows == (pre_exited ? 1 : 2));
     assert(own_now_ms() - started < 4000);
     assert(reload_preserved && "network or manual reload must not stop the fixture agent");
     if (reload) printf("%s: %s reload preserved both BSS owners until explicit stop\n", argv[2], argv[3]);

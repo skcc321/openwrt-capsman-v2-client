@@ -243,6 +243,12 @@ static int vap_stop_hostapds(void)
 {
     struct pollfd waiting[OWN_MAX + MAX_RADIOS];
     uint8_t sent[OWN_MAX + MAX_RADIOS] = {0};
+    /* TERM refused (path identity unproven) or not obeyed in time: the pidfd
+     * still names the exact process, so it gets SIGKILL below.  hostapd no
+     * longer dies with the procd cgroup, so leaving it would leave the radio
+     * served after a stop.  SIGKILL unlinks nothing, unlike hostapd's TERM
+     * path, so a path that now belongs to someone else is not disturbed. */
+    uint8_t force[OWN_MAX + MAX_RADIOS] = {0};
     size_t pending = 0;
     int failed = g_hostapd_untracked;
     uint64_t end_checks = own_now_ms() + 2500;
@@ -253,6 +259,7 @@ static int vap_stop_hostapds(void)
             fprintf(stderr, "capagent: refusing hostapd TERM: unsafe pidfile %s\n",
                     h->pidfile);
             failed = 1;
+            force[i] = 1;
             continue;
         }
         int safe = 1, verified = 0;
@@ -271,6 +278,7 @@ static int vap_stop_hostapds(void)
         if (!safe || (h->adopted && !verified) ||
             !vap_pidfile_matches(h->pidfile, h->pid, !h->adopted)) {
             failed = 1;
+            force[i] = 1;
             continue;
         }
         if (syscall(SYS_pidfd_send_signal, h->fd, SIGTERM, NULL, 0) == 0) {
@@ -278,6 +286,7 @@ static int vap_stop_hostapds(void)
             waiting[pending++] = (struct pollfd){h->fd, POLLIN, 0};
         } else if (errno != ESRCH) {
             failed = 1;
+            force[i] = 1;
         }
     }
     /* One shared grace period. A forced kill can leave radio and sockets
@@ -293,6 +302,23 @@ static int vap_stop_hostapds(void)
             if (!(waiting[i].revents & POLLIN)) { i++; continue; }
             waiting[i] = waiting[--pending];
         }
+    }
+    /* Whatever is still running was refused or ignored TERM. */
+    int killed = 0;
+    for (size_t i = 0; i < g_hostapd_count; i++) {
+        const struct hostapd_handle *h = &g_hostapd_handles[i];
+        if (vap_handle_exited(h->fd) || !(force[i] || sent[i])) continue;
+        if (syscall(SYS_pidfd_send_signal, h->fd, SIGKILL, NULL, 0) == 0) {
+            sent[i] = 1;
+            killed = 1;
+        }
+        failed = 1;               /* not a clean, exclusive handoff */
+    }
+    for (uint64_t until = own_now_ms() + 500; killed && own_now_ms() < until;) {
+        killed = 0;
+        for (size_t i = 0; i < g_hostapd_count; i++)
+            if (sent[i] && !vap_handle_exited(g_hostapd_handles[i].fd)) killed = 1;
+        if (killed) usleep(10000);
     }
     for (size_t i = 0; i < g_hostapd_count; i++) {
         const struct hostapd_handle *h = &g_hostapd_handles[i];
