@@ -71,26 +71,6 @@ jobs:
           for target in "${targets[@]}"; do
               scripts/ci-build-apk.sh "$target" "$RUNNER_TEMP/out" "$RUNNER_TEMP/work-$target"
           done
-          # OpenWrt main: the daily SDK must yield the same binary.  The snapshot
-          # SDK is not pinned, so it never sees the release key: it signs with a
-          # throw-away one and only the unsigned binary hash is compared.  A
-          # difference or a failure here is a warning, never a reason to hold a
-          # release back.
-          mkdir -p "$RUNNER_TEMP/out-main"
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/apk-throwaway.pem" 2>/dev/null
-          if APK_SIGN_KEY_FILE="$RUNNER_TEMP/apk-throwaway.pem" \
-                  scripts/ci-build-apk.sh qualcommax-ipq50xx-snapshot "$RUNNER_TEMP/out-main" "$RUNNER_TEMP/work-main"; then
-              for f in "$RUNNER_TEMP"/out-main/BUILD-INFO.*.txt; do
-                  a=$(grep '^binary_sha256:' "$f" | cut -d' ' -f2)
-                  b=$(grep '^binary_sha256:' "$RUNNER_TEMP/out/$(basename "$f" | sed 's/-snapshot//')" 2>/dev/null | cut -d' ' -f2)
-                  [ -n "$a" ] && [ "$a" = "$b" ] ||
-                      echo "::warning::binary built with the OpenWrt main SDK differs from the release binary: $(basename "$f")"
-              done
-          else
-              echo "::warning::OpenWrt main SDK build failed (the release packages are unaffected)"
-          fi
-          rm -f "$RUNNER_TEMP/apk-throwaway.pem"
-
       - name: Remove the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/apk-sign.pem"

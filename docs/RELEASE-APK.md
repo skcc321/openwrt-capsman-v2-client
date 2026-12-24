@@ -40,10 +40,11 @@ One package per architecture serves every OpenWrt 25.12.x release and main:
 the binary is static (own musl, own mbedTLS), the package depends on `libc`
 and `iw` only, and `apk` 3.0.5 (25.12) and 3.0.10 (main) read each other's
 packages and indexes. The SDKs of 25.12.6 and 25.12.7 produce byte-identical
-packages. The workflow also builds once with the daily OpenWrt **main** SDK
-(`qualcommax-ipq50xx-snapshot`, hash read from the day's `sha256sums`) and
-only warns if that package differs (it does: GCC 15 changes the binary); it
-never blocks a release. When a new 25.12.x SDK is out, change `REL` and
+packages. The workflow builds with the pinned release SDK only; the daily
+OpenWrt **main** SDK (`qualcommax-ipq50xx-snapshot`) is a manual comparison
+target (`scripts/ci-build-apk.sh qualcommax-ipq50xx-snapshot ...` with a
+throw-away key; it yields a different binary because GCC 15 changes it) and is
+deliberately not run next to the release key. When a new 25.12.x SDK is out, change `REL` and
 `SDK_SHA256` of the `qualcommax-ipq50xx` row (hash from the release's
 `sha256sums`). Other rows: `qualcommax-ipq50xx-25.12.6`, `x86-64-25.12.6`
 (only to run the install test in a QEMU guest).
