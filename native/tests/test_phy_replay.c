@@ -129,6 +129,42 @@ int main(void)
         m->handed_over = 1;
         assert(vap_replay_cfg_hash(m) == 0);
     }
+    /* The master is removed and the lowest remaining secondary is promoted.
+     * Without KEEP_SEC it was handed over (handed_over=1).  vap_phy_apply
+     * must clear that on the new master, or the journal stores a master with
+     * handed_over=1 and the next restart refuses its replay proof. */
+    {
+        struct cfg cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        own_free(own_by_name("phy0-ap0"));
+        int m1 = vap_phy_master(0);
+        assert(m1 >= 0 && g_own[m1].port == 1);
+        for (int k = 1; k < 4; k++) {
+            char nm[32];
+            snprintf(nm, sizeof(nm), "phy0-ap%d", k);
+            struct own_entry *e = own_by_name(nm);
+            assert(e);
+            own_mark_applied(e, own_cfg_hash(e->start, e->start_len),
+                             vap_replay_context(e, &g_own[m1], 0));
+            e->handed_over = 1;           /* every secondary was handed over */
+        }
+        assert(vap_replay_cfg_hash(own_by_name("phy0-ap1")) == 0);
+        assert(vap_phy_apply(0, &cfg) == (int)hp);   /* live hostapd kept */
+        struct own_entry *m = own_by_name("phy0-ap1");
+        if (m->handed_over) {
+            fprintf(stderr, "FAIL: promoted master phy0-ap1 kept "
+                    "handed_over=1\n");
+            kill(hp, SIGKILL);
+            return 1;
+        }
+        assert(own_by_name("phy0-ap2")->handed_over == 1);
+        g_own_dirty = 1;
+        assert(own_save() == 0);
+        memset(g_own, 0, sizeof(g_own));
+        own_load();
+        assert(vap_replay_cfg_hash(own_by_name("phy0-ap1")) != 0);
+        assert(vap_replay_cfg_hash(own_by_name("phy0-ap2")) != 0);
+    }
     kill(hp, SIGKILL);
     waitpid(hp, NULL, 0);
     snprintf(arg, sizeof(arg), "rm -rf %s", dir);

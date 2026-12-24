@@ -232,7 +232,12 @@ static uint32_t test_replay_context(const struct own_entry *e)
 
 static uint32_t vap_replay_cfg_hash(const struct own_entry *e)
 {
-    if (e->applied_to.context != test_replay_context(e) ||
+    /* As in phy.inc: a per-VAP row and a shared phy's master are never handed
+     * over; a shared phy's secondary may or may not be. */
+    int per_vap = (e->port >> 8) != 0;
+    int master = (e->port & 0xff) == 0;
+    if (((per_vap || master) && e->handed_over) ||
+        e->applied_to.context != test_replay_context(e) ||
         e->pid != own_hostapd_pid(e->ifname))
         return 0;
     return own_cfg_hash(e->start, e->start_len);
@@ -450,6 +455,10 @@ enum replay_case { REPLAY_HEALTHY, REPLAY_PENDING, REPLAY_STALE, REPLAY_NETIFD,
 
 /* The ownership machine is real. Apply is a test double; count rebuild
  * requests, not physical BSS continuity. */
+/* Shared-phy secondaries handed over to hostapd (netdev deleted) or kept
+ * (CAPAGENT_KEEP_SEC: the journal row stays handed_over=0). */
+static int g_sec_handed = 1;
+
 static void test_applied_replay(int per_vap, enum replay_case scenario)
 {
     uint8_t body[] = {0, 3, 0, 4, 'a', 'p', '-', '0'};
@@ -475,7 +484,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
         e->pid = pid[w];
         g_pid_alive[pid[w]] = 1;
         own_mark_applied(e, own_cfg_hash(body, sizeof(body)), test_replay_context(e));
-        e->handed_over = !per_vap && w != 0;
+        e->handed_over = !per_vap && w != 0 && g_sec_handed;
         if (per_vap) {
             snprintf(path, sizeof(path), OWN_RUN_DIR "/vap-%s.pid", name);
             FILE *f = fopen(path, "w");
@@ -564,7 +573,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
     for (int w = 0; w < 4; w++) {
         struct own_entry *e = own_by_port(base + w);
         stayed &= e && e->owner == OWN_CAPAGENT && e->pid == pid[w] &&
-                  e->ifindex == idx[w] && e->handed_over == (!per_vap && w != 0);
+                  e->ifindex == idx[w] && e->handed_over == (!per_vap && w != 0 && g_sec_handed);
     }
     {
         int created_kept = 1;
@@ -866,6 +875,9 @@ int main(void)
     test_netifd_takeover();
     test_agent_restart();
     test_applied_replay(0, REPLAY_HEALTHY);
+    g_sec_handed = 0;
+    test_applied_replay(0, REPLAY_HEALTHY);
+    g_sec_handed = 1;
     test_applied_replay(1, REPLAY_HEALTHY);
     test_applied_replay(0, REPLAY_PENDING);
     test_applied_replay(1, REPLAY_STALE);

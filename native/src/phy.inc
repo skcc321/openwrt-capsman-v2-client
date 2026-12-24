@@ -1237,6 +1237,18 @@ static int vap_phy_apply(int phy, const struct cfg *c)
     }
     if (!n || master < 0) return -1;
 
+    /* The master is never handed over: its netdev is the one hostapd attaches
+     * to.  A secondary promoted by the removal of the previous master still
+     * carries handed_over=1 from when it was handed over; left set, the
+     * journal stores a master the replay proof refuses and the radio is
+     * rebuilt after the next restart.  (The reconcile wait for hostapd's
+     * netdev is for handed-over rows only: a master whose netdev vanished
+     * must be recreated, below.) */
+    if (g_own[master].handed_over) {
+        g_own[master].handed_over = 0;
+        g_own_dirty = 1;
+    }
+
     /* One hostapd per BSS on a 5/6 GHz phy: the shared `bss=` config cannot
      * bring up its secondaries, while a one-BSS process per VAP is the layout
      * that works on mt76x02 and 6 GHz.  Each row has its own config/pid/log
