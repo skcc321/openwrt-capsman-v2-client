@@ -542,6 +542,9 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
         struct own_entry *e = own_by_port(base);
         check(e && e->applied_len == 0 && !e->handed_over,
               "pending, stale or netifd-owned BSS does not inherit applied state");
+        if (scenario == REPLAY_STALE)
+            check(e && !e->created,
+                  "a name reused by another netdev is not marked created");
         if (scenario == REPLAY_NETIFD)
             check(e && e->owner == OWN_NETIFD && g_deleted == 0,
                   "replay does not claim or delete a netifd interface");
@@ -562,6 +565,14 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
         struct own_entry *e = own_by_port(base + w);
         stayed &= e && e->owner == OWN_CAPAGENT && e->pid == pid[w] &&
                   e->ifindex == idx[w] && e->handed_over == (!per_vap && w != 0);
+    }
+    {
+        int created_kept = 1;
+        for (int w = 0; w < 4; w++) {
+            struct own_entry *e = own_by_port(base + w);
+            created_kept &= e && e->created;
+        }
+        check(created_kept, "cold replay keeps the journal's created flag");
     }
     check(stayed && g_starts == 0, per_vap ? "5 GHz cold replay makes no Apply before START"
                                           : "2.4 GHz cold replay makes no Apply before START");

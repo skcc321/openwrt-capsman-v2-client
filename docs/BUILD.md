@@ -403,7 +403,8 @@ entries link against pinned mbedTLS 3.6.2 built for the host by
 `scripts/ci-setup-mipsel.sh --host DEST`.
 
 Tagged releases are built by a separate workflow,
-`.github/workflows/release-apk.yml`, which signs the OpenWrt `.apk` and
+`.github/workflows/release-apk.yml` (on `fork/release-3` shipped as
+`docs/fork/release-apk.workflow.yml` until the owner copies it), which signs the OpenWrt `.apk` and
 attaches it to the GitHub Release; see [`RELEASE-APK.md`](RELEASE-APK.md).
 
 The mipsel job gets its inputs from `scripts/ci-setup-mipsel.sh`: the

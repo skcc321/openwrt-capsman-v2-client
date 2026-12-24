@@ -3,7 +3,7 @@
 Pushing a tag `vMAJOR.MINOR.PATCH` runs `.github/workflows/release-apk.yml`.
 On `fork/release-3` the file is stored as `docs/fork/release-apk.workflow.yml`
 (a token without the `workflow` scope cannot push into `.github/workflows`):
-the repository owner copies it to `.github/workflows/release-apk.yml`.
+the repository owner moves it to `.github/workflows/release-apk.yml`.
 It builds the static `capagent`, wraps it in the OpenWrt package from
 `openwrt/capagent`, **signs it**, builds a **signed repository index** for it,
 and attaches everything to the GitHub Release of that tag. The same file works
@@ -54,6 +54,11 @@ machine). The SDK and mbedTLS downloads are pinned by SHA-256 and verified
 before use.
 
 ## Owner setup (once per repository)
+
+0. On `fork/release-3`: `git mv docs/fork/release-apk.workflow.yml
+   .github/workflows/release-apk.yml`, commit and push it (a token with the
+   `workflow` scope, i.e. the owner). Without this file a tag push does
+   nothing. Move it, do not keep both copies.
 
 1. Create a signing key. Keep the private key out of the repository (`*.pem`
    is ignored) and out of chat; RSA 3072 is what was tested:

@@ -889,15 +889,17 @@ static void own_adopt_pidfiles(void)
             continue;
         }
         /* A row the journal already names as capagent's keeps its created
-         * flag (it decides whether package removal may retire the netdev);
-         * only a name taken over without that proof is "not created". */
-        if (e->owner != OWN_CAPAGENT)
+         * flag (it decides whether package removal may retire the netdev)
+         * while it still describes the same netdev; a name taken over
+         * without that proof, or reused by another netdev, is "not
+         * created". */
+        if (e->owner != OWN_CAPAGENT || e->ifindex != ifindex)
             e->created = 0;
         e->owner = OWN_CAPAGENT;
         e->ifindex = ifindex;
         e->pid = pid;
         g_own_dirty = 1;
-        printf("own: adopted hostapd pid=%d %s (journal missing)\n",
+        printf("own: adopted hostapd pid=%d %s (from its pidfile)\n",
                pid, ifname);
         fflush(stdout);
     }
