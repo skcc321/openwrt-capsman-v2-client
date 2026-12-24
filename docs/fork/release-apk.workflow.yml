@@ -1,0 +1,95 @@
+# Build the signed capagent .apk for each supported target and attach it to
+# the GitHub Release of the tag.  The workflow is identical in a fork and in
+# the upstream repository; it only uses what the repository owner supplies:
+#
+#   secret APK_SIGNING_KEY   PEM private key that signs the packages and the repository index
+#
+# Nothing else is needed (the release is created with the built-in token).
+# Setup, install steps and key handling: docs/RELEASE-APK.md.
+name: Release APK
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # Re-run for an existing tag (Run workflow, "Use workflow from" = the tag).
+  workflow_dispatch:
+
+# Read-only by default; only the job below gets write access.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # GitHub runs this as `bash --noprofile --norc -eo pipefail {0}`.
+    shell: bash
+
+jobs:
+  apk:
+    name: Build, sign and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Require a version tag
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] || {
+              echo "::error::run this workflow from a vMAJOR.MINOR.PATCH tag, not $GITHUB_REF"
+              exit 1
+          }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDK's host tools need GNU awk; the image has mawk as awk.
+      - name: Install GNU awk
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk
+
+      - name: Build and sign
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          [ -n "$APK_SIGNING_KEY" ] || {
+              echo "::error::repository secret APK_SIGNING_KEY is not set (docs/RELEASE-APK.md)"
+              exit 1
+          }
+          umask 077
+          printf '%s\n' "$APK_SIGNING_KEY" > "$RUNNER_TEMP/apk-sign.pem"
+          # build tools only need the file, not the secret in their environment
+          unset APK_SIGNING_KEY
+          export APK_SIGN_KEY_FILE="$RUNNER_TEMP/apk-sign.pem"
+          mkdir -p "$RUNNER_TEMP/out"
+          mapfile -t targets < <(scripts/ci-build-apk.sh --list)
+          [ ${#targets[@]} -gt 0 ] || { echo "::error::no targets"; exit 1; }
+          for target in "${targets[@]}"; do
+              scripts/ci-build-apk.sh "$target" "$RUNNER_TEMP/out" "$RUNNER_TEMP/work-$target"
+          done
+          # OpenWrt main: the daily SDK must yield the same package.  A difference
+          # or a failure here is a warning, never a reason to hold a release back.
+          mkdir -p "$RUNNER_TEMP/out-main"
+          if scripts/ci-build-apk.sh qualcommax-ipq50xx-snapshot "$RUNNER_TEMP/out-main" "$RUNNER_TEMP/work-main"; then
+              for f in "$RUNNER_TEMP"/out-main/capagent-*.apk; do
+                  cmp -s "$f" "$RUNNER_TEMP/out/$(basename "$f")" ||
+                      echo "::warning::package built with the OpenWrt main SDK differs from the release package: $(basename "$f")"
+              done
+          else
+              echo "::warning::OpenWrt main SDK build failed (the release packages are unaffected)"
+          fi
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/apk-sign.pem"
+
+      # The write-scoped token is only in this step, after the build is done.
+      - name: Publish release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-publish-release.sh "$RELEASE_TAG" "$RUNNER_TEMP/out"

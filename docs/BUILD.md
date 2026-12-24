@@ -402,6 +402,10 @@ it does not require a radio and does not run under QEMU. Both host matrix
 entries link against pinned mbedTLS 3.6.2 built for the host by
 `scripts/ci-setup-mipsel.sh --host DEST`.
 
+Tagged releases are built by a separate workflow,
+`.github/workflows/release-apk.yml`, which signs the OpenWrt `.apk` and
+attaches it to the GitHub Release; see [`RELEASE-APK.md`](RELEASE-APK.md).
+
 The mipsel job gets its inputs from `scripts/ci-setup-mipsel.sh`: the
 OpenWrt 24.10.0 ramips/mt7621 **toolchain** (GCC 13.3.0, r28427-6df0e3d02a,
 44 MB; the same release as the SDK in §1) and mbedTLS 3.6.2 built with its
