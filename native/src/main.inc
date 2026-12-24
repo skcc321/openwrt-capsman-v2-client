@@ -700,8 +700,11 @@ static void usage(const char *p)
         "  --wireless-owner auto|own|legacy\n"
         "                               override the ownership policy (tests only)\n"
         "  --check-wireless             print the ownership decision and exit\n"
-        "  --retire-owned               after a stop, delete the netdevs the journal\n"
-        "                               proves we created, then exit (package removal)\n"
+        "  --retire-owned               stop the hostapds the journal names, delete the\n"
+        "                               netdevs it proves we created, then exit\n"
+        "                               (package removal)\n"
+        "  --stop-owned                 stop the hostapds the journal names while no\n"
+        "                               agent runs, then exit (init stop)\n"
         "  --no-vap-teardown            keep our netdev/hostapd on 0x600c\n"
         "  --selftest-policy            run the ownership-policy checks and exit\n"
         "  --lab-ap IFACE               lab only: bring up a minimal AP on IFACE\n"
@@ -763,6 +766,19 @@ static void cap_reconnect_pause(int seconds)
     sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
+/* Stop every hostapd the journal says capagent owns: adopt the survivors of an
+ * earlier instance after the same proofs as a restart, then TERM them (KILL
+ * once they are refused or ignore it).  vap_collect_adopted() decides per row
+ * from the netifd view, which can be stale: look again right before.  A failed
+ * probe fails closed.  Returns nonzero unless every one stopped cleanly. */
+static int cap_stop_owned(const struct cfg *c)
+{
+    own_probe(1);
+    int failed = vap_collect_adopted(c);
+    if (vap_stop_hostapds() < 0) failed = 1;
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     struct cfg c;
@@ -799,7 +815,7 @@ int main(int argc, char **argv)
            OPT_EXTCTRL, OPT_STATE, OPT_FOURWAY, OPT_M1RETRY,
            OPT_MLME, OPT_MLME_PORT,
            OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
-           OPT_CHECKWL, OPT_RETIRE, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
+           OPT_CHECKWL, OPT_RETIRE, OPT_STOPOWNED, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
            OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN };
     static struct option opts[] = {
         {"manager", required_argument, 0, 'm'},
@@ -851,6 +867,7 @@ int main(int argc, char **argv)
         {"selftest-policy", no_argument, 0, OPT_POLICYTEST},
         {"check-wireless", no_argument, 0, OPT_CHECKWL},
         {"retire-owned", no_argument, 0, OPT_RETIRE},
+        {"stop-owned", no_argument, 0, OPT_STOPOWNED},
         {"vap-auto", no_argument, 0, OPT_VAPAUTO},
         {"no-vap-auto", no_argument, 0, OPT_NOVAPAUTO},
         {"lab-ap", required_argument, 0, OPT_LAB_AP},
@@ -864,7 +881,7 @@ int main(int argc, char **argv)
         {0,0,0,0}
     };
     int o;
-    int check_wireless = 0, retire_owned = 0;
+    int check_wireless = 0, retire_owned = 0, stop_owned = 0;
     while ((o = getopt_long(argc, argv, "m:p:c:k:i:a:hV", opts, NULL)) != -1) {
         switch (o) {
         case 'm': c.manager = optarg; break;
@@ -937,6 +954,7 @@ int main(int argc, char **argv)
         case OPT_POLICYTEST: return wl_selftest();
         case OPT_CHECKWL: check_wireless = 1; break;
         case OPT_RETIRE: retire_owned = 1; break;
+        case OPT_STOPOWNED: stop_owned = 1; break;
         case OPT_PHYS: {
             char *tmp = strdup(optarg), *save = NULL, *tok;
             int i = 0;
@@ -978,10 +996,20 @@ int main(int argc, char **argv)
         wl_report_ubus(&c);
         return 0;
     }
-    if (retire_owned) {
-        /* One-shot for package removal; the stopped agent is not running. */
+    if (stop_owned) {
+        /* One-shot for an init stop while no agent is alive: hostapd is no
+         * longer in the service's cgroup, so procd cannot kill it. */
         own_inspect(&c);
-        return own_retire_created(&c);
+        int failed = cap_stop_owned(&c);
+        return own_save() < 0 || failed;
+    }
+    if (retire_owned) {
+        /* One-shot for package removal; the stopped agent is not running. A
+         * hostapd that survived the stop would keep its netdev in use: stop
+         * what the journal names first. */
+        own_inspect(&c);
+        int failed = cap_stop_owned(&c);
+        return own_retire_created(&c) || failed;
     }
     if (c.crypto_selftest) return dc_selftest();
     if (c.selftest_pmap) {
@@ -1056,9 +1084,7 @@ int main(int argc, char **argv)
     /* vap_collect_adopted() decides per row from the netifd view, which can
      * be stale (a legacy session does not refresh it periodically): look again right before
      * the stop.  A failed probe fails closed. */
-    own_probe(1);
-    int failed = vap_collect_adopted(&c);
-    if (vap_stop_hostapds() < 0) failed = 1;
+    int failed = cap_stop_owned(&c);
     for (int r = 0; r < MAX_RADIOS; r++)
         for (int w = 0; w < 16; w++)
             if (g_vap[r][w].extpath[0]) ext_auth_close(&g_vap[r][w]);

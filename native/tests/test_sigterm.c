@@ -230,6 +230,79 @@ static int test_unmirror_relay(const char *dir)
     return 0;
 }
 
+/* No agent is alive: the hostapd of a dead agent is journaled and serving, in
+ * the root cgroup, so procd's cgroup kill no longer covers it.  The one-shot
+ * --stop-owned (init stop) and --retire-owned (package removal) must stop it
+ * through the real option parser. */
+static int test_oneshot_stop(const char *dir, const char *opt)
+{
+    const char *pidfile = OWN_RUN_DIR "/vap-lo.pid";
+    char path[128], journal[128], netifd[128];
+    snprintf(path, sizeof(path), "%s/lo", dir);
+    snprintf(journal, sizeof(journal), "%s/vaps.state", dir);
+    snprintf(netifd, sizeof(netifd), "%s/netifd.json", dir);
+    FILE *nf = fopen(netifd, "w");
+    assert(nf && fputs("{}\n", nf) >= 0 && fclose(nf) == 0);
+    int ready[2];
+    assert(pipe(ready) == 0);
+    pid_t previous = fork();
+    assert(previous >= 0);
+    if (!previous) {
+        close(ready[0]);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            char fd[24];
+            snprintf(fd, sizeof(fd), "%d", ready[1]);
+            assert(setenv("CAP_TEST_READY_FD", fd, 1) == 0);
+            assert(setenv("CAP_TEST_REWRITE_TITLE", "1", 1) == 0);
+            execl("/proc/self/exe", "hostapd", "-P", pidfile, path, (char *)NULL);
+            _exit(127);
+        }
+        /* created=0: --retire-owned must not touch the netdev (lo) itself */
+        FILE *f = fopen(journal, "w");
+        assert(f && fprintf(f, "port=0100 ifname=lo ifindex=%u owner=capagent "
+                         "pid=%d active=1 start=0003000474657374\n",
+                         if_nametoindex("lo"), child) > 0 && fclose(f) == 0);
+        _exit(42);
+    }
+    close(ready[1]);
+    pid_t owner;
+    struct pollfd p = {ready[0], POLLIN, 0};
+    assert(poll(&p, 1, 4000) == 1 && read(ready[0], &owner, sizeof(owner)) == sizeof(owner));
+    close(ready[0]);
+    int status;
+    assert(waitpid(previous, &status, 0) == previous && WIFEXITED(status) && WEXITSTATUS(status) == 42);
+    assert(kill(owner, 0) == 0);          /* serving, with no agent anywhere */
+    pid_t oneshot = fork();
+    assert(oneshot >= 0);
+    if (!oneshot) {
+        assert(setenv("CAPAGENT_HOSTAPD", "/proc/self/exe", 1) == 0);
+        assert(setenv("CAPAGENT_NETIFD_STATUS", netifd, 1) == 0);
+        char *args[] = { "capagent", (char *)opt, "--vap-state", journal,
+                         "--ext-ctrl-dir", (char *)dir, "--wireless-owner", "own", NULL };
+        _exit(capagent_main(8, args));
+    }
+    assert(waitpid(oneshot, &status, 0) == oneshot);
+    int remained = access(path, F_OK) == 0 && kill(owner, 0) == 0;
+    if (remained) assert(kill(owner, SIGTERM) == 0);
+    pid_t reaped = waitpid(owner, NULL, 0);
+    assert(reaped == owner);
+    g_own_path = journal;
+    own_load();
+    const struct own_entry *row = own_by_port(0x0100);
+    int pid_cleared = row && row->active && row->pid == 0;
+    unlink(journal);
+    unlink(netifd);
+    unlink(path);
+    unlink(pidfile);
+    assert(rmdir(dir) == 0);
+    assert(!remained && "no live agent: the journaled hostapd must still be stopped");
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0 && pid_cleared);
+    printf("%s stops a journaled hostapd while no agent is alive\n", opt);
+    return 0;
+}
+
 static int test_repeated_exits(const char *dir)
 {
     char path[128];
@@ -326,6 +399,72 @@ static int test_init_restart(const char *init)
     return 0;
 }
 
+/* The packaged init script's stop with no agent alive runs the one-shot
+ * --stop-owned for each idle instance with that instance's journal and
+ * hostapd paths; a live agent, and an explicit restart's stop, leave the
+ * hostapds alone.  PROG is a recorder; cap_running is the only stand-in. */
+static int test_init_stop(const char *init)
+{
+    char log[] = OWN_TMP_DIR "/stop.XXXXXX";
+    int fd = mkstemp(log);
+    assert(fd >= 0 && close(fd) == 0);
+    char multi[sizeof(log) + 8];
+    snprintf(multi, sizeof(multi), "%s.multi", log);
+    char script[sizeof(log) + 8];
+    snprintf(script, sizeof(script), "%s.prog", log);
+    FILE *m = fopen(script, "w");
+    assert(m && fprintf(m, "#!/bin/sh\necho \"tag=$CAPAGENT_RUN_TAG $*\" >>\"%s\"\n", log) > 0 &&
+           fclose(m) == 0 && chmod(script, 0700) == 0);
+    m = fopen(multi, "w");
+    assert(m && fputs("a ida 02:00:00:00:00:01\nb idb 02:00:00:00:00:02\n", m) >= 0 && fclose(m) == 0);
+    static const char *const sh =
+        ". \"$1\"; PROG=$2; log=$3; CONF=/dev/null; initscript=/etc/init.d/capagent; "
+        "WIRELESS_OWNER=own; EXT_AUTH_DIR=/var/run/hostapd; VAP_STATE=/var/run/s.state; RUN_TAG=; "
+        "MULTI_CONF=/nonexistent; "
+        "logger() { :; }; "
+        "echo '[idle single]' >>\"$log\"; cap_running() { return 1; }; stop_service; "
+        "echo '[live single]' >>\"$log\"; cap_running() { return 0; }; stop_service; "
+        "echo '[restart]' >>\"$log\"; cap_running() { return 1; }; "
+        "procd_send_signal() { :; }; stop() { stop_service; }; start() { :; }; restart; "
+        "echo '[after restart]' >>\"$log\"; stop_service; "
+        "echo '[multi, a alive]' >>\"$log\"; MULTI_CONF=$4; "
+        "cap_running() { case \"$1\" in *capsa.state) return 0;; esac; return 1; }; stop_service; "
+        "echo '[multi restart]' >>\"$log\"; cap_running() { return 1; }; restart; "
+        "echo '[retire multi]' >>\"$log\"; retire";
+    pid_t shell = fork();
+    assert(shell >= 0);
+    if (!shell) {
+        execl("/bin/sh", "sh", "-ec", sh, "stop-fixture", init, script, log, multi, (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    assert(waitpid(shell, &status, 0) == shell && WIFEXITED(status) && !WEXITSTATUS(status));
+    char buf[1024] = "";
+    FILE *f = fopen(log, "r");
+    assert(f && fread(buf, 1, sizeof(buf) - 1, f) > 0 && fclose(f) == 0);
+    const char *expect =
+        "[idle single]\n"
+        "tag= --stop-owned --wireless-owner own --ext-auth-dir /var/run/hostapd --vap-state /var/run/s.state\n"
+        "[live single]\n"
+        "[restart]\n"
+        "[after restart]\n"
+        "tag= --stop-owned --wireless-owner own --ext-auth-dir /var/run/hostapd --vap-state /var/run/s.state\n"
+        "[multi, a alive]\n"
+        "tag=b --stop-owned --wireless-owner own --ext-auth-dir /var/run/hostapdb --vap-state /var/run/capsb.state\n"
+        "[multi restart]\n"
+        "tag=a --stop-owned --wireless-owner own --ext-auth-dir /var/run/hostapda --vap-state /var/run/capsa.state\n"
+        "tag=b --stop-owned --wireless-owner own --ext-auth-dir /var/run/hostapdb --vap-state /var/run/capsb.state\n"
+        "[retire multi]\n"
+        "tag=a --retire-owned --wireless-owner own --ext-auth-dir /var/run/hostapda --vap-state /var/run/capsa.state\n"
+        "tag=b --retire-owned --wireless-owner own --ext-auth-dir /var/run/hostapdb --vap-state /var/run/capsb.state\n";
+    int same = !strcmp(buf, expect);
+    if (!same) fprintf(stderr, "init stop log:\n%s\nexpected:\n%s", buf, expect);
+    assert(unlink(log) == 0 && unlink(multi) == 0 && unlink(script) == 0);
+    assert(same);
+    printf("%s: stop with no agent runs --stop-owned per idle instance; restart and a live agent do not\n", init);
+    return 0;
+}
+
 static int test_handoff_window(void)
 {
     assert(!cap_handoff_valid(0, 100));                           /* never requested */
@@ -378,6 +517,7 @@ int main(int argc, char **argv)
         puts("SIGTERM cancels hostapd readiness wait");
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "init-stop")) return test_init_stop(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "init-restart")) return test_init_restart(argv[2]);
     if (argc > 1 && !strcmp(argv[1], "handoff-window")) return test_handoff_window();
     int stuck = argc > 1 && !strcmp(argv[1], "stuck");
@@ -395,6 +535,8 @@ int main(int argc, char **argv)
     char dir[] = OWN_TMP_DIR "/term.XXXXXX";
     assert(mkdtemp(dir));
     if (argc > 1 && !strcmp(argv[1], "rewritten-adoption")) return test_rewritten_adoption(dir);
+    if (argc > 1 && !strcmp(argv[1], "stop-owned")) return test_oneshot_stop(dir, "--stop-owned");
+    if (argc > 1 && !strcmp(argv[1], "retire-owned")) return test_oneshot_stop(dir, "--retire-owned");
     if (argc > 1 && !strcmp(argv[1], "repeated-exits")) return test_repeated_exits(dir);
     if (argc > 1 && !strcmp(argv[1], "legacy-relay")) return test_legacy_relay(dir);
     if (argc > 1 && !strcmp(argv[1], "unmirror-relay")) return test_unmirror_relay(dir);

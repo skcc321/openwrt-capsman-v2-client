@@ -180,18 +180,73 @@ EXTRA_HELP="	retire	Delete the Wi-Fi netdevs capagent created (service stopped; 
 # Stopping keeps created netdevs so a restart can replay them.  Package
 # removal calls this after the stop: the agent itself deletes only the netdevs
 # its journal proves it created, never a netifd-owned or adopted one.
-# True while any process executes the capagent binary.  pidof would also match
-# this very rc.common script, whose name is the same.
+# True while a process executes the capagent binary (with $1 in its command
+# line, when given).  pidof would also match this very rc.common script, whose
+# name is the same.
 cap_running() {
 	local p
 	for p in /proc/[0-9]*; do
-		[ "$(readlink "$p/exe" 2>/dev/null)" = "$PROG" ] && return 0
+		# a replaced binary reads "<path> (deleted)"
+		case "$(readlink "$p/exe" 2>/dev/null)" in
+		"$PROG"|"$PROG (deleted)") ;;
+		*) continue ;;
+		esac
+		[ -z "${1:-}" ] && return 0
+		tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -qF -e "$1" && return 0
 	done
 	return 1
 }
 
+# Run a one-shot capagent (--stop-owned, --retire-owned) against one
+# instance's journal with the same hostapd paths and ownership policy:
+# cap_oneshot <option> <run-tag> <ext-auth-dir> <vap-state>
+cap_oneshot() {
+	local opt=$1 tag=$2 dir=$3 state=$4
+	set -- "$opt"
+	[ -n "${WIRELESS_OWNER:-}" ] && set -- "$@" --wireless-owner "${WIRELESS_OWNER}"
+	[ -n "${EXT_CTRL_DIR:-}" ] && set -- "$@" --ext-ctrl-dir "${EXT_CTRL_DIR}"
+	[ -n "$dir" ] && set -- "$@" --ext-auth-dir "$dir"
+	[ -n "$state" ] && set -- "$@" --vap-state "$state"
+	CAPAGENT_RUN_TAG="$tag" "$PROG" "$@" </dev/null
+}
+
+# Run <option> once per instance: the single layout, or each identity.
+# cap_each_instance <option> [only-when-not-running]
+cap_each_instance() {
+	local opt=$1 idle=${2:-} tag identity rest rc=0
+	if [ -s "$MULTI_CONF" ] &&
+		grep -qE '^[[:space:]]*[^#[:space:]]' "$MULTI_CONF"; then
+		while read -r tag identity rest; do
+			case "$tag" in ''|\#*) continue ;; esac
+			[ -z "$idle" ] || ! cap_running "/var/run/caps$tag.state" || continue
+			cap_oneshot "$opt" "$tag" "/var/run/hostapd$tag" \
+				"/var/run/caps$tag.state" || rc=1
+		done <"$MULTI_CONF"
+		return $rc
+	fi
+	[ -z "$idle" ] || ! cap_running || return 0
+	cap_oneshot "$opt" "${RUN_TAG:-}" "${EXT_AUTH_DIR:-}" "${VAP_STATE:-}"
+}
+
+# hostapd leaves the instance's procd cgroup so that it can outlive a crashed
+# or restarted agent (procd kills the whole cgroup when an instance exits).
+# That also means procd no longer kills it on a stop.  A live agent stops its
+# own hostapds on TERM; with none alive (crashed, waiting to respawn) a stop
+# would leave the radio served, so stop what the journal names.  An explicit
+# restart is a handoff and keeps them for the next instance.  Residual case:
+# an agent that is alive at this check but hangs past term_timeout is
+# SIGKILLed by procd afterwards and its hostapds stay up; the next start
+# adopts or stops them.
+stop_service() {
+	[ -z "${CAP_RESTARTING:-}" ] || return 0
+	[ -x "$PROG" ] || return 0
+	[ -f "$CONF" ] && . "$CONF"
+	cap_each_instance --stop-owned idle || logger -t capagent "stop: a hostapd could not be stopped"
+	return 0
+}
+
 retire() {
-	local tag identity rest rc=0 n=0
+	local n=0
 	[ -x "$PROG" ] || return 0
 	[ -f "$CONF" ] && . "$CONF"
 	# procd stops asynchronously; give the agent its own shutdown window
@@ -204,18 +259,7 @@ retire() {
 		logger -t capagent "retire refused: capagent is still running"
 		return 1
 	fi
-	set -- --retire-owned
-	[ -n "${WIRELESS_OWNER:-}" ] && set -- "$@" --wireless-owner "${WIRELESS_OWNER}"
-	if [ -s "$MULTI_CONF" ] &&
-		grep -qE '^[[:space:]]*[^#[:space:]]' "$MULTI_CONF"; then
-		while read -r tag identity rest; do
-			case "$tag" in ''|\#*) continue ;; esac
-			"$PROG" "$@" --vap-state "/var/run/caps$tag.state" </dev/null || rc=1
-		done <"$MULTI_CONF"
-		return $rc
-	fi
-	[ -n "${VAP_STATE:-}" ] && set -- "$@" --vap-state "${VAP_STATE}"
-	"$PROG" "$@"
+	cap_each_instance --retire-owned
 }
 
 reload_service() {
@@ -237,12 +281,17 @@ restart() {
 	# best effort: if it is lost, or lands before the agent installs its
 	# handler, the outcome is a plain stop or a crash-style respawn, never
 	# an unadopted release.
+	CAP_RESTARTING=
 	if ! { [ -s "$MULTI_CONF" ] &&
 		grep -qE '^[[:space:]]*[^#[:space:]]' "$MULTI_CONF"; }; then
 		procd_send_signal "$(basename "${basescript:-$initscript}")" instance1 USR1 2>/dev/null
+		# Only this handoff keeps hostapd: a multi-identity restart is a
+		# plain stop and must still stop an idle identity's hostapd.
+		CAP_RESTARTING=1
 	fi
 	trap '' TERM
 	stop "$@"
+	CAP_RESTARTING=
 	trap - TERM
 	start "$@"
 }
