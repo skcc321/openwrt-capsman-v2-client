@@ -10,9 +10,12 @@ Where the AP's regulatory country comes from, in order (`native/src/country.inc`
    fallback, factory reset): `COUNTRY=` in `capagent.conf` if set (explicit operator override of the fallback), else
    `wireless.radioN.country` of OpenWrt (the first radio that has one; the image default comes from a build-time variable,
    written by a uci-defaults step only where no country is set).
-3. **Neither:** no country. A `0x6016` START on 5 GHz or 6 GHz is refused with a log line and the HE (`5ghz-ax`)
-   path stays off. 2.4 GHz is not gated (the world domain does not mark 5180-5240 No-IR, so gating only HE would
-   leave plain 5 GHz open; gating all 5/6 GHz START is the chosen, stricter rule).
+3. **Neither:** no country. A `0x6016` START on 5 GHz or 6 GHz (or one that names no channel) is refused with a log
+   line and the HE (`5ghz-ax`) path stays off. 2.4 GHz is not gated. The world domain does not mark 5180-5240 No-IR,
+   so gating only HE would leave plain 5 GHz open; gating every 5/6 GHz START is the chosen, stricter rule.
+   A 5/6 GHz START is also refused when the kernel request failed, and when the radio's country is not the one
+   just requested (radios with different manager countries share one kernel domain; a radio whose code is
+   unreadable poisons the global request).
 
 There is no built-in default country in the source or in the shipped configuration.
 
@@ -38,12 +41,11 @@ not set `DONT_VERIFY_CERTIFICATE`.
   when the request fails, but plain (non-HE) 5 GHz does not wait for `iw reg get` to show the country; the HE path does
   (it needs every `iw reg get` section to name the country, and waits once per new request).
 * Only new STARTs are gated: a BSS that already runs is not stopped when its radio's manager code later turns unknown.
-* While netifd owns the BSSes (legacy mode) a manager value is recorded and reported but never requested from the kernel.
+* While netifd owns the BSSes (legacy mode) a manager value is recorded and reported but never requested from the kernel
+  (`vap_set_regdomain` is a no-op there, also at join).
 * The NEWPHY channel list is computed from the country in force at join time. If the manager's country differs from the
   local one at first contact, the AX rows offered to the manager follow the local value until the next join; the HE
   START is re-checked against the manager's country and refused when `iw reg get` does not show it.
-* A START that names no channel and whose VAP has none yet is not gated (it can only reuse a channel its master got
-  through the gate).
 * The reply to the manager does not change when a START is refused (as for every other refusal in this path).
 * One status file per instance: `/var/run/capagent-country` (`.<tag>` suffix with `CAPAGENT_RUN_TAG`). The kernel
   regdomain is global, so several instances with different managers still compete.

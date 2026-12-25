@@ -996,12 +996,10 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
      * changes.  The reply to the manager is unchanged by a refusal (as for every earlier
      * refusal here). */
     uint32_t gf = sf ? sf : vp->freq;
-    if (cc_blocks_start(phy, gf) || (reg_rc && gf >= 4900)) {
+    const char *why = cc_start_refusal(phy, gf, !wide, reg_rc);
+    if (why) {
         fprintf(stderr, "vap: 0x6016 port 0x%04x freq %u refused: %s\n", port,
-                (unsigned)gf, reg_rc && cc_for_radio(phy)
-                    ? "the regulatory domain request failed"
-                    : "no regulatory country for this radio (manager sent none or an "
-                      "unknown code, and no local COUNTRY)");
+                (unsigned)gf, why);
         fflush(stderr);
         return 0;
     }

@@ -51,7 +51,12 @@ static int note(int phy, uint32_t num)
 {
     uint8_t b[64];
     uint16_t n = body500b(b, 1, num, 4);
-    return cc_handle_provision(phy, MAX_RADIOS, b, n, 1, NULL);
+    return cc_handle_provision(phy, MAX_RADIOS, b, n, NULL);
+}
+
+static int blocked(int phy, uint32_t freq)
+{
+    return cc_start_refusal(phy, freq, 0, 0) != NULL;
 }
 
 static int streq(const char *a, const char *b)
@@ -129,11 +134,11 @@ static void unknown_test(void)
     assert(!sent_n);                   /* kernel domain untouched */
     /* the local value must not be requested globally behind an unreadable manager code */
     assert(!cc_global() && vap_set_regdomain(0) == 0 && !sent_n);
-    assert(cc_blocks_start(0, 5180) && cc_blocks_start(0, 5955) && !cc_blocks_start(0, 2412));
+    assert(blocked(0, 5180) && blocked(0, 5955) && !blocked(0, 2412));
     assert(strstr(status_text(), "radio0 manager=unknown(9999)"));
     /* a later valid value recovers the radio */
     assert(note(0, 804) == CC_NOTE_OK && streq(cc_for_radio(0), "UA"));
-    assert(!cc_blocks_start(0, 5180));
+    assert(!blocked(0, 5180));
     puts("unknown manager code fails closed per radio: PASS");
 }
 
@@ -185,10 +190,10 @@ static void no_source_test(void)
     reset(NULL);
     assert(!cc_for_radio(0) && !cc_global() && streq(cc_source(0), "none"));
     assert(vap_set_regdomain(0) == 0 && !sent_n);     /* nothing is invented */
-    assert(cc_blocks_start(0, 5180) && cc_blocks_start(0, 5745) && cc_blocks_start(0, 5955));
-    assert(!cc_blocks_start(0, 2412));                /* 2.4 GHz is not gated: stated limit */
+    assert(blocked(0, 5180) && blocked(0, 5745) && blocked(0, 5955));
+    assert(!blocked(0, 2412));                /* 2.4 GHz is not gated: stated limit */
     reset("");
-    assert(!cc_for_radio(0) && cc_blocks_start(0, 5180));
+    assert(!cc_for_radio(0) && blocked(0, 5180));
     puts("no source fails closed (5/6 GHz START and HE): PASS");
 }
 
@@ -198,7 +203,7 @@ static void fallback_test(void)
     assert(streq(cc_for_radio(0), "UA") && streq(cc_global(), "UA"));
     assert(vap_set_regdomain(1) == 0 && sent_n == 1 && streq(sent[0], "UA"));
     assert(vap_set_regdomain(0) == 0 && sent_n == 1);   /* once */
-    assert(!cc_blocks_start(0, 5180));
+    assert(!blocked(0, 5180));
     assert(strstr(status_text(), "radio0 manager=none local=UA effective=UA source=local"));
     /* the manager value then replaces the fallback and is applied */
     note(0, 428);
@@ -236,12 +241,12 @@ static void requested_flag_test(void)
     uint16_t n;
     reset("UA");
     n = body500b(b, 1, 804, 4);
-    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 1);  /* new request */
-    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 0);  /* repeat */
+    assert(cc_handle_provision(0, 2, b, n, &req) == CC_NOTE_OK && req == 1);  /* new request */
+    assert(cc_handle_provision(0, 2, b, n, &req) == CC_NOTE_OK && req == 0);  /* repeat */
     n = body500b(b, 1, 428, 4);
-    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 1);  /* change */
+    assert(cc_handle_provision(0, 2, b, n, &req) == CC_NOTE_OK && req == 1);  /* change */
     n = body500b(b, 1, 9999, 4);
-    assert(cc_handle_provision(1, 2, b, n, 1, &req) == CC_NOTE_UNKNOWN && req == 0);
+    assert(cc_handle_provision(1, 2, b, n, &req) == CC_NOTE_UNKNOWN && req == 0);
     puts("one wait per new request: PASS");
 }
 
@@ -252,14 +257,51 @@ static void legacy_and_range_test(void)
     int req = -1;
     reset(NULL);
     /* netifd owns the BSSes: the value is recorded and reported, the kernel is not asked */
-    assert(cc_handle_provision(0, 2, b, n, 0, &req) == CC_NOTE_OK && req == 0);
+    g_wl_legacy = 1;
+    assert(cc_handle_provision(0, 2, b, n, &req) == CC_NOTE_OK && req == 0);
     assert(!sent_n && streq(cc_for_radio(0), "UA") && streq(cc_source(0), "manager"));
+    assert(vap_set_regdomain(1) == 0 && !sent_n);       /* nor on the next join */
+    g_wl_legacy = 0;
     /* a radio the agent does not advertise is ignored */
     reset(NULL);
-    assert(cc_handle_provision(3, 2, b, n, 1, &req) == CC_NOTE_NONE && !sent_n);
+    assert(cc_handle_provision(3, 2, b, n, &req) == CC_NOTE_NONE && !sent_n);
     assert(!cc_for_radio(3) && !cc_for_radio(0));
-    assert(cc_handle_provision(-1, 2, b, n, 1, &req) == CC_NOTE_NONE);
+    assert(cc_handle_provision(-1, 2, b, n, &req) == CC_NOTE_NONE);
     puts("legacy mode records without requesting; unknown radio ignored: PASS");
+}
+
+static void start_refusal_test(void)
+{
+    uint8_t b[64];
+    reset("UA");
+    /* 2.4 GHz is never gated, 5/6 GHz and "no channel" are */
+    assert(!cc_start_refusal(0, 2412, 1, 0));
+    /* radio0 unreadable, radio1 has no manager value yet: nothing is requested for radio1's
+     * local value, so its 5/6 GHz START is refused (not silently allowed) */
+    cc_handle_provision(0, 2, b, body500b(b, 1, 9999, 4), NULL);
+    assert(!cc_global() && vap_set_regdomain(0) == 0 && !sent_n);
+    assert(strstr(cc_start_refusal(1, 5745, 1, 0), "not the one requested"));
+    assert(!cc_start_refusal(1, 2412, 1, 0));
+    /* radios disagree: only the radio whose country the kernel was asked for may start */
+    reset("UA");
+    note(0, 804);
+    note(1, 276);
+    assert(streq(g_cc_applied, "DE"));
+    assert(cc_start_refusal(0, 5745, 1, 0) && !cc_start_refusal(1, 5745, 1, 0));
+    /* a failed request refuses 5/6 GHz but not 2.4 GHz */
+    assert(strstr(cc_start_refusal(1, 5745, 1, -EPERM), "request failed"));
+    assert(!cc_start_refusal(1, 2412, 1, -EPERM));
+    /* no channel known: gated like 5 GHz when the radio has no country, open when it has one */
+    reset(NULL);
+    assert(cc_start_refusal(0, 0, 0, 0));
+    note(0, 804);
+    assert(!cc_start_refusal(0, 0, 1, 0));
+    /* the wide path does not ask the kernel itself: only the country must be known */
+    reset("UA");
+    assert(!cc_start_refusal(0, 5180, 0, 0));
+    note(0, 9999);
+    assert(cc_start_refusal(0, 5180, 0, 0));
+    puts("START refusal (unreadable code elsewhere, conflict, failed request, no channel): PASS");
 }
 
 int main(void)
@@ -277,6 +319,7 @@ int main(void)
     repeat_test();
     requested_flag_test();
     legacy_and_range_test();
+    start_refusal_test();
     unlink(CC_STATUS_FILE);
     puts("ALL country tests: PASS");
     return 0;

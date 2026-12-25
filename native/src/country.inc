@@ -55,6 +55,7 @@ static unsigned g_cc_seq;
 static char g_cc_applied[3];                         /* last country whose request was accepted */
 static int vap_reg_send(const char *cc);
 static const char *ap_tag(void);
+static int wl_legacy(void);
 static int (*cc_reg_send)(const char *cc) = vap_reg_send;   /* tests replace it */
 static void cc_status_write(void);
 static int find_el(const uint8_t *b, size_t n, uint16_t id, const uint8_t **val, uint16_t *len);
@@ -121,20 +122,35 @@ static const char *cc_global(void)
     return unknown ? NULL : cc_local();
 }
 
-/* A START on 5 GHz or 6 GHz needs a known country (world 00 would not stop a channel the
- * site may not use); 2.4 GHz and a START without any known channel are left alone. */
-static int cc_blocks_start(int phy, uint32_t freq)
+/* May a 0x6016 START on `freq` proceed?  NULL: yes.  Otherwise the reason, for the log.
+ * 2.4 GHz is never gated; a START that names no channel at all (freq 0) is gated like 5 GHz
+ * because 2.4 GHz cannot be shown.  `check_request`: this START itself asked the kernel
+ * (reg_rc is that request's result), so the country in force for the radio must be the one
+ * just accepted: a failed request, or radios that disagree (the domain is global), refuse. */
+static const char *cc_start_refusal(int phy, uint32_t freq, int check_request, int reg_rc)
 {
-    return freq >= 4900 && !cc_for_radio(phy);
+    if (freq && freq < 4900) return NULL;
+    const char *cc = cc_for_radio(phy);
+    if (!cc)
+        return "no regulatory country for this radio (manager sent none or an unknown code, "
+               "and no local COUNTRY)";
+    if (!check_request) return NULL;
+    if (reg_rc) return "the regulatory domain request failed";
+    if (strcmp(g_cc_applied, cc))
+        return "this radio's country is not the one requested from the kernel (radios "
+               "disagree, or a manager code is unreadable on another radio)";
+    return NULL;
 }
 
 /* Request the global country once per value; a failed request is retried on the next call.
- * `early` only labels the log line (the request before the first NEWPHY).  Returns 0 or
- * the negative errno of the failed request (also when there is nothing to request). */
+ * `early` only labels the log line (the request before the first NEWPHY).  Returns 0 or the
+ * negative errno of a failed request.  0 also means "nothing was requested" (no country, the
+ * same value as before, or netifd owns the BSSes and the kernel is read-only): callers that
+ * gate on the outcome use cc_start_refusal(). */
 static int vap_set_regdomain(int early)
 {
     const char *cc = cc_global();
-    if (!cc) return 0;
+    if (!cc || wl_legacy()) return 0;
     if (!strcmp(g_cc_applied, cc)) return 0;
     int rc = cc_reg_send(cc);
     if (!rc) snprintf(g_cc_applied, sizeof(g_cc_applied), "%s", cc);
@@ -185,19 +201,19 @@ static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)
     return a2 ? CC_NOTE_OK : CC_NOTE_UNKNOWN;
 }
 
-/* One 0x500b: record the radio's country and, when `may_apply`, request it from the kernel.
- * `may_apply` is 0 while netifd owns the BSSes (read-only contract).  A radio the agent
- * does not advertise (phy >= nradios) is ignored.  *requested = 1 when a new request was
- * just accepted, so the caller can wait for it once instead of on every message. */
+/* One 0x500b: record the radio's country and request it from the kernel (not while netifd
+ * owns the BSSes: vap_set_regdomain).  A radio the agent does not advertise (phy >= nradios)
+ * is ignored.  *requested = 1 when a new request was just accepted, so the caller can wait
+ * for it once instead of on every message. */
 static int cc_handle_provision(int phy, int nradios, const uint8_t *body, uint16_t len,
-                               int may_apply, int *requested)
+                               int *requested)
 {
     char before[3];
     snprintf(before, sizeof(before), "%s", g_cc_applied);
     if (requested) *requested = 0;
     if (phy < 0 || phy >= nradios) return CC_NOTE_NONE;
     int rc = cc_note_provision(phy, body, len);
-    if (rc == CC_NOTE_OK && may_apply) {
+    if (rc == CC_NOTE_OK) {
         vap_set_regdomain(0);
         if (requested) *requested = strcmp(before, g_cc_applied) != 0;
     }
