@@ -1802,8 +1802,9 @@ static int own_port_local_owe(uint16_t port)
 static vap_wide_probe g_inval_wide_probe = vap_wide_probe_live;
 
 /* Under a wide (HE40/80) master the retired slave can rejoin only while every
- * live row still passes the same proof (a restarted agent has lost it, a
- * transient probe failure refuses it): anything unproven goes CAP-wide, which
+ * other configured row is live and still passes the same proof (a restarted
+ * agent has lost it, a transient probe failure refuses it): anything
+ * unproven, including a sibling with no live daemon, goes CAP-wide, which
  * rebuilds the generation cold.  A narrow master needs no such proof. */
 static int inval_wide_proven(const struct cfg *c, int master,
                              const struct own_entry *target)
