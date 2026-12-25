@@ -1007,7 +1007,8 @@ static pid_t vap_wide_start_ready(int port, const struct he5_wide *want, const s
  * hostapds alive but has lost the in-memory receipt, so the master was never
  * re-ACKed and the CHR kept every slave INACTIVE.  Rebuild the receipt from
  * the same live evidence a fresh start needs: the row must be capagent's,
- * its journaled applied hash must match the current master context, and the
+ * its journaled applied hash and identity (pid, start time, netdev, context)
+ * must match the current master context, and the
  * per-VAP daemon found by pidfile/title must pass the probe (STATUS ENABLED,
  * ieee80211ax=1, bss[0] == ifname, nl80211 channel == the wanted chandef).
  * Nothing is adopted on any doubt; the caller then refuses the wide apply
@@ -1018,7 +1019,14 @@ static int vap_wide_readopt(const struct cfg *c, struct own_entry *e,
 {
     if (e->wide_pid || e->wide_ifindex || pid <= 0 || e->owner != OWN_CAPAGENT ||
         idx <= 0 || !e->applied_len ||
-        e->applied_cfg_hash != vap_pervap_cfg_hash(e, master))
+        e->applied_cfg_hash != vap_pervap_cfg_hash(e, master) ||
+        /* the journaled identity must still be this very process, netdev
+         * and VLAN/bssid/channel context (applied_cfg_hash covers only the
+         * 0x6016 TLVs, not a VLAN change made while the agent was down) */
+        !e->applied_to.start_ticks || e->applied_to.pid != (int)pid ||
+        e->applied_to.ifindex != idx ||
+        e->applied_to.start_ticks != own_pid_start_ticks(pid) ||
+        e->applied_to.context != vap_replay_context(e, master, 1))
         return 0;
     e->wide_pid = (int)pid;
     e->wide_ifindex = idx;
