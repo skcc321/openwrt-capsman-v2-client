@@ -269,6 +269,42 @@ int main(void)
         assert(inval_scoped_ok(&c, 0x0301) == 0);
         wr[2]->wide_pid = (int)wp[2];
         assert(inval_scoped_ok(&c, 0x0301) == 1);
+        /* D1: an agent restart zeroed the receipts of live, journaled wide
+         * rows; they must be re-proven by the live probe, or the master is
+         * never ACKed again and the CHR keeps the slaves INACTIVE. */
+        {
+            struct he5_wide want = { .freq = 5180, .width = 3, .centre = 5210 };
+            struct own_entry *m = wr[0];
+            for (int i = 0; i < 3; i++) wr[i]->wide_pid = wr[i]->wide_ifindex = 0;
+            probe_ok = 1; probes = 0;
+            assert(!vap_wide_applied(&c, wr[1], m, wp[1], &want, fake_probe));
+            /* probe refuses: nothing adopted */
+            probe_ok = 0;
+            assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+            assert(!wr[1]->wide_pid && !wr[1]->wide_ifindex);
+            probe_ok = 1;
+            /* no netdev / no pid / not capagent's / applied hash stale */
+            assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 0, &want, fake_probe));
+            assert(!vap_wide_readopt(&c, wr[1], m, 0, 41, &want, fake_probe));
+            wr[1]->applied_cfg_hash ^= 1;
+            assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+            wr[1]->applied_cfg_hash ^= 1;
+            wr[1]->applied_len = 0;
+            assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+            wr[1]->applied_len = 1;
+            assert(!wr[1]->wide_pid);
+            /* live and journaled: receipt rebuilt, then the normal proof holds */
+            assert(vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+            assert(wr[1]->wide_pid == (int)wp[1] && wr[1]->wide_ifindex == 41);
+            assert(vap_wide_applied(&c, wr[1], m, wp[1], &want, fake_probe));
+            /* an existing receipt is never overwritten */
+            assert(!vap_wide_readopt(&c, wr[1], m, wp[0], 42, &want, fake_probe));
+            assert(wr[1]->wide_pid == (int)wp[1] && wr[1]->wide_ifindex == 41);
+            for (int i = 0; i < 3; i++) {
+                wr[i]->wide_pid = (int)wp[i];
+                wr[i]->wide_ifindex = 40 + i;
+            }
+        }
         /* a narrow master: no wide proof is asked for */
         probes = 0;
         { uint16_t keep = wr[0]->start_len;
