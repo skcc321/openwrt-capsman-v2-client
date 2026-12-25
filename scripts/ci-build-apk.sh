@@ -97,7 +97,7 @@ mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 [[ $WORK != *' '* ]] || die "WORKDIR must not contain spaces"
 
 VERSION=$(tr -d '\n' < "$REPO/VERSION")
-[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION '$VERSION' is not MAJOR.MINOR.PATCH"
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(_p[0-9]+)?$ ]] || die "VERSION '$VERSION' is not MAJOR.MINOR.PATCH"
 # a release build must be for the version the tag names
 [ -z "${RELEASE_TAG:-}" ] || [ "$RELEASE_TAG" = "v$VERSION" ] ||
     die "tag $RELEASE_TAG does not match VERSION $VERSION (expected v$VERSION)"
