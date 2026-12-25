@@ -21,8 +21,8 @@
  * 5/6 GHz always uses one hostapd per BSS; 2.4 GHz keeps the shared config.
  *   auto (default)  per-VAP for a phy with any journaled row >= 4900 MHz
  *                   (5 or 6 GHz); shared multi-BSS for 2.4-only phys.
- *   yes             force per-VAP for every phy (2.4 included; test only).
- *   no              always use the shared multi-BSS config.
+ *   --per-vap-all-bands  one hostapd per BSS on every phy, 2.4 GHz included
+ *                   (default off; see the mt7603e/mt7612e note above).
  */
 
 /* A second capagent instance (a distinct CAP identity for the same wiphy, see
@@ -118,13 +118,17 @@ static int vap_proc_is_hostapd(pid_t pid)
  * 6 GHz (mt7915/mt7996/wifi6/7 and hwsim) all get the layout that works,
  * while a 2.4-only phy keeps the single multi-BSS hostapd.  The row's own
  * 0x6016 0x0a descriptor is used (a secondary's 0x500b may carry a
- * placeholder 2412 MHz); e->freq is used when the body has no 0x0a. */
+ * placeholder 2412 MHz); e->freq is used when the body has no 0x0a.
+ * --per-vap-all-bands extends the layout to 2.4 GHz: one process per BSS means
+ * a change to one row restarts only that row's hostapd. */
+static int g_pervap_all;    /* --per-vap-all-bands: also on 2.4 GHz */
+
 static int vap_pervap_wanted(int phy)
 {
     for (int i = 0; i < OWN_MAX; i++) {
         struct own_entry *e = &g_own[i];
         if (!vap_phy_row_cfg(e, phy)) continue;
-        if (vap_chan_freq(e) >= 4900) return 1;
+        if (g_pervap_all || vap_chan_freq(e) >= 4900) return 1;
     }
     return 0;
 }
@@ -1566,4 +1570,161 @@ static int own_port_local_owe(uint16_t port)
     if (!find_el(e->start, e->start_len, 0x04, &ie, &il)) return 0;
     rsn_parse(ie, il, &ri);
     return rsn_local_owe(&ri);
+}
+
+/* ---- sibling-safe 0x6017 -------------------------------------------- */
+
+/* A manager 0x6017 names the invalidated VAP in its header port.  The
+ * CAP-wide answer (tear every VAP down, re-join, rebuild from the burst) drops
+ * every sibling BSS and the clients on it.  The scoped answer retires only the
+ * named VAP (hostapd and netdev, journal row released) and re-joins without
+ * touching the rest: the manager then re-sends 0x500b/0x6016 and the named row
+ * is rebuilt from scratch while the siblings' live hostapds are re-adopted.
+ *
+ * inval_scoped_ok() says whether that is provably sibling-safe; any "no" keeps
+ * the CAP-wide path for the whole burst:
+ *  - scoped retirement is not enabled, or teardown is forbidden;
+ *  - the port is not a capagent-owned row of the journal;
+ *  - the row is the phy's master, or the master is not vapid 0: the master's
+ *    descriptor is the channel context of every sibling, and a recreated VAP
+ *    takes the lowest free vapid;
+ *  - the master is not itself a per-VAP row (the layout would flip once the
+ *    named row is gone), or a shared-process daemon is live on the phy
+ *    (2.4 GHz shared layout, or the layout was just switched): stopping the
+ *    target's process would stop the siblings. */
+static int inval_scoped_ok(const struct cfg *c, uint16_t port)
+{
+    const struct own_entry *e;
+    int phy = (port >> 8) & 0xff, master;
+
+    if (!c || !c->scoped_retire || c->vap_teardown == 0 ||
+        own_forced_readonly(c) || wl_legacy())
+        return 0;
+    if (phy >= MAX_RADIOS || !(e = own_by_port(port)) ||
+        e->owner != OWN_CAPAGENT || e->retiring || !e->ifname[0])
+        return 0;
+    master = vap_phy_master(phy);
+    if (master < 0 || &g_own[master] == e || (g_own[master].port & 0xff) ||
+        g_own[master].owner != OWN_CAPAGENT)
+        return 0;
+    if (!g_pervap_all && vap_chan_freq(&g_own[master]) < 4900)
+        return 0;
+    if (vap_phy_pid(phy) > 0)
+        return 0;
+    {
+        pid_t pid = e->pid > 0 ? (pid_t)e->pid : vap_pervap_pid(e->ifname);
+        for (int i = 0; pid > 0 && i < OWN_MAX; i++) {
+            const struct own_entry *o = &g_own[i];
+            if (o != e && o->used && (o->port >> 8) == phy &&
+                o->pid == (int)pid)
+                return 0;               /* shares its process with a sibling */
+        }
+    }
+    return 1;
+}
+
+/* Retire one eligible row.  Returns 0, touching nothing, when it is not. */
+static int inval_scoped_retire(const struct cfg *c, uint16_t port)
+{
+    struct own_entry *e;
+
+    if (!inval_scoped_ok(c, port))
+        return 0;
+    e = own_by_port(port);
+    printf("0x6017: retiring only port=0x%04x %s (siblings kept)\n", port,
+           e->ifname);
+    fflush(stdout);
+    vap_destroy(port, c);
+    return 1;
+}
+
+/* A manager re-provision sends one 0x6017 per changed VAP in quick
+ * succession, and the first one used to end the session.  Each eligible named
+ * VAP is retired as its 0x6017 arrives; the session ends (re-join) once the
+ * burst has been quiet for INVAL_WINDOW_MS.  If any named VAP was not
+ * eligible, inval_flush() reports it and the caller runs the CAP-wide
+ * teardown on top (a superset of what was already retired). */
+#define INVAL_MAX 16
+#define INVAL_WINDOW_MS 1500u
+#define INVAL_CAP_MS 4000u          /* the quiet window may extend this far */
+static uint16_t g_inval_ports[INVAL_MAX];
+static int g_inval_n;
+static int g_inval_open;
+static int g_inval_capwide;
+static uint64_t g_inval_first, g_inval_at;
+
+static void inval_note(const struct cfg *c, uint16_t port)
+{
+    uint64_t now = own_now_ms();
+
+    if (!g_inval_open) {
+        g_inval_open = 1;
+        g_inval_first = g_inval_at = now;
+    } else if (now < g_inval_first + INVAL_CAP_MS) {
+        g_inval_at = now;
+    }
+    for (int i = 0; i < g_inval_n; i++)
+        if (g_inval_ports[i] == port) return;       /* already retired */
+    if (g_inval_capwide)
+        return;
+    if (g_inval_n < INVAL_MAX && inval_scoped_retire(c, port))
+        g_inval_ports[g_inval_n++] = port;
+    else
+        g_inval_capwide = 1;
+}
+
+static int inval_due(void)
+{
+    return g_inval_open && own_now_ms() >= g_inval_at + INVAL_WINDOW_MS;
+}
+
+static void inval_clear(void)
+{
+    g_inval_n = 0;
+    g_inval_open = 0;
+    g_inval_capwide = 0;
+}
+
+/* The burst is over.  Returns 1 when every named VAP was retired alone (the
+ * caller re-joins), 0 when the caller must run the CAP-wide teardown. */
+static int inval_flush(void)
+{
+    int ok = g_inval_open && !g_inval_capwide;
+
+    inval_clear();
+    return ok;
+}
+
+/* The CAP-wide answer to a 0x6017.  A live security change re-joins and the
+ * manager then pushes every 0x500b/0x6016 in one burst.  Keeping the old VAPs
+ * and hostapds lets that burst race the 5 GHz starts (some BSSes stay down
+ * until a manual service restart).  Tear the local objects down first so the
+ * re-join rebuilds from a clean journal, exactly like a cold boot.
+ *
+ * A live VLAN/datapath change exists only in 0x500b, which own_cfg_hash()
+ * never sees, so when sibling safety is not proven a per-VAP/phy teardown or a
+ * debounced re-apply cannot tell what changed and leaves stale journal rows in
+ * the burst; the full teardown is the safe option.  It is still bounded by the
+ * ownership contract: --no-vap-teardown and the netifd read-only mode must not
+ * stop hostapds or delete netdevs they do not own. */
+static void inval_capwide(const struct cfg *c)
+{
+    if (c->vap_teardown != 0 && !own_forced_readonly(c) && !wl_legacy()) {
+        if (own_mark_session_retiring() < 0) {
+            fprintf(stderr, "0x6017: could not journal retirement; re-joining without teardown\n");
+            return;
+        }
+        printf("0x6017: tearing down local VAPs before re-join\n");
+        fflush(stdout);
+        for (int r = 0; r < MAX_RADIOS; r++)
+            for (int w = 0; w < 16; w++)
+                if (g_vap[r][w].used)
+                    vap_destroy((r << 8) | w, c);
+        for (int r = 0; r < MAX_RADIOS; r++)
+            vap_phy_stop(r);
+    } else {
+        printf("0x6017: teardown disabled (no-vap-teardown/read-only), "
+               "re-joining only\n");
+        fflush(stdout);
+    }
 }

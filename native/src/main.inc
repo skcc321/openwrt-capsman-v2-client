@@ -46,6 +46,7 @@ static void cap_reset_session(void)
             vp->extfd = -1;
             vp->l2fd = -1;
         }
+    inval_clear();
     g_sta_ident = 0;
     g_msrc = -1;                 /* re-arm the management relay source */
     vapid_gc();                  /* keep MAC->vapid while the netdev lives */
@@ -384,6 +385,19 @@ static int run_once(struct cfg *c)
             send_msg(&ssl, TYPE_ECHO, 0, NULL, 0);
             last_echo = time(NULL);
         }
+        if (inval_due() && !have_tls &&
+            !(pfd[tls_i].revents & POLLIN)) {   /* burst fully read */
+            if (inval_flush()) {
+                printf("0x6017: scoped retirement done, siblings kept, "
+                       "re-joining the manager\n");
+            } else {
+                printf("0x6017: not provably sibling-safe -> CAP-wide "
+                       "teardown, re-joining the manager\n");
+                inval_capwide(c);
+            }
+            fflush(stdout);
+            break;
+        }
         (void)nl_i;
         if (!have_tls && !(pfd[tls_i].revents & (POLLIN | POLLHUP | POLLERR)))
             continue;
@@ -584,56 +598,30 @@ static int run_once(struct cfg *c)
             /* The manager has changed a live BSS configuration (e.g. the
              * security profile) and marks the VAP INACTIVE until the CAP
              * re-provisions.  It does not resend 0x6016 on the existing
-             * session; re-join so it pushes 0x500b/0x6016 again. */
+             * session; re-join so it pushes 0x500b/0x6016 again.  The empty
+             * body names nothing, but the header port is the invalidated
+             * VAP (src/inval6017.inc). */
             static time_t last_cfg;
-            {   /* Diagnostic only: the header port names the invalidated VAP (src/inval6017.inc).  The CAP-wide
-                 * path below is unchanged: the manager does not resend 0x6016 on this session, so a scoped
-                 * retirement alone would leave that VAP INACTIVE. */
-                int tp, tv;
-                if (inval6017_target(port, MAX_RADIOS, vap_used_cb, NULL, &tp, &tv))
-                    printf("RX 0x6017 names port=0x%04x (phy%d vapid %d)\n", port, tp, tv);
-                else
-                    printf("RX 0x6017 port=0x%04x names no registered VAP\n", port);
+            int tp, tv;
+            if (inval6017_target(port, MAX_RADIOS, vap_used_cb, NULL, &tp, &tv))
+                printf("RX 0x6017 names port=0x%04x (phy%d vapid %d)\n", port,
+                       tp, tv);
+            else
+                printf("RX 0x6017 port=0x%04x names no registered VAP\n", port);
+            if (c->scoped_retire) {
+                /* One 0x6017 per changed VAP arrives in a burst: each eligible
+                 * VAP is retired now; the session ends when the burst is over
+                 * (inval_flush, top of the loop). */
+                inval_note(c, port);
+                fflush(stdout);
+                continue;
             }
             printf("RX 0x6017 configuration changed (len=%u) -> re-joining "
                    "the manager\n", len);
             fflush(stdout);
             if (time(NULL) - last_cfg >= 5) {
                 last_cfg = time(NULL);
-                /* A live security change re-joins and the manager then pushes
-                 * every 0x500b/0x6016 in one burst.  Keeping the old VAPs and
-                 * hostapds lets that burst race the 5 GHz starts (some BSSes
-                 * stay down until a manual service restart).  Tear the local
-                 * objects down first so the re-join rebuilds from a clean
-                 * journal, exactly like a cold boot.
-                 *
-                 * 0x6017 carries no port/VAP identity (len 0), and a live
-                 * VLAN/datapath change exists only in 0x500b, which
-                 * own_cfg_hash() never sees.  A per-VAP/phy teardown or a
-                 * debounced re-apply therefore cannot tell what changed and
-                 * leaves stale journal rows in the burst; the full teardown
-                 * is the safe option.  It is still bounded by the ownership
-                 * contract: --no-vap-teardown and the netifd read-only mode
-                 * must not stop hostapds or delete netdevs they do not own. */
-                if (c->vap_teardown != 0 && !own_forced_readonly(c) &&
-                    !wl_legacy()) {
-                    if (own_mark_session_retiring() < 0) {
-                        fprintf(stderr, "0x6017: could not journal retirement; re-joining without teardown\n");
-                        break;
-                    }
-                    printf("0x6017: tearing down local VAPs before re-join\n");
-                    fflush(stdout);
-                    for (int r = 0; r < MAX_RADIOS; r++)
-                        for (int w = 0; w < 16; w++)
-                            if (g_vap[r][w].used)
-                                vap_destroy((r << 8) | w, c);
-                    for (int r = 0; r < MAX_RADIOS; r++)
-                        vap_phy_stop(r);
-                } else {
-                    printf("0x6017: teardown disabled (no-vap-teardown/"
-                           "read-only), re-joining only\n");
-                    fflush(stdout);
-                }
+                inval_capwide(c);
                 break;
             }
         } else if (type != TYPE_ECHO_RESP && type != TYPE_JOIN_RESP) {
@@ -715,6 +703,9 @@ static void usage(const char *p)
         "  --stop-owned                 stop the hostapds the journal names while no\n"
         "                               agent runs, then exit (init stop)\n"
         "  --no-vap-teardown            keep our netdev/hostapd on 0x600c\n"
+        "  --scoped-retire              0x6017 retires only the VAP it names\n"
+        "                               (per-VAP hostapd phys; else CAP-wide)\n"
+        "  --per-vap-all-bands          one hostapd per BSS on 2.4 GHz too\n"
         "  --selftest-policy            run the ownership-policy checks and exit\n"
         "  --lab-ap IFACE               lab only: bring up a minimal AP on IFACE\n"
         "  --lab-ssid SSID              lab SSID (default T14-CAP)\n"
@@ -823,7 +814,7 @@ int main(int argc, char **argv)
            OPT_MGMT_SOURCE, OPT_EXTAUTH, OPT_COUNTRY, OPT_VAPAUTO, OPT_NOVAPAUTO,
            OPT_EXTCTRL, OPT_STATE, OPT_FOURWAY, OPT_M1RETRY,
            OPT_MLME, OPT_MLME_PORT,
-           OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_POLICYTEST,
+           OPT_WLCONF, OPT_WLOWNER, OPT_NOTEARDOWN, OPT_SCOPED_RETIRE, OPT_PERVAP_ALL, OPT_POLICYTEST,
            OPT_CHECKWL, OPT_RETIRE, OPT_STOPOWNED, OPT_VAPSTATE, OPT_SELFTEST_PMAP,
            OPT_ENROLL, OPT_NOENROLL, OPT_CERTCN };
     static struct option opts[] = {
@@ -873,6 +864,8 @@ int main(int argc, char **argv)
         {"wireless-config", required_argument, 0, OPT_WLCONF},
         {"wireless-owner", required_argument, 0, OPT_WLOWNER},
         {"no-vap-teardown", no_argument, 0, OPT_NOTEARDOWN},
+        {"scoped-retire", no_argument, 0, OPT_SCOPED_RETIRE},
+        {"per-vap-all-bands", no_argument, 0, OPT_PERVAP_ALL},
         {"selftest-policy", no_argument, 0, OPT_POLICYTEST},
         {"check-wireless", no_argument, 0, OPT_CHECKWL},
         {"retire-owned", no_argument, 0, OPT_RETIRE},
@@ -960,6 +953,8 @@ int main(int argc, char **argv)
             else { usage(argv[0]); return 1; }
             break;
         case OPT_NOTEARDOWN: c.vap_teardown = 0; break;
+        case OPT_SCOPED_RETIRE: c.scoped_retire = 1; break;
+        case OPT_PERVAP_ALL: g_pervap_all = 1; break;
         case OPT_POLICYTEST: return wl_selftest();
         case OPT_CHECKWL: check_wireless = 1; break;
         case OPT_RETIRE: retire_owned = 1; break;
