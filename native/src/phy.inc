@@ -1793,7 +1793,37 @@ static int own_port_local_owe(uint16_t port)
  *  - the master is not itself a per-VAP row (the layout would flip once the
  *    named row is gone), or a shared-process daemon is live on the phy
  *    (2.4 GHz shared layout, or the layout was just switched): stopping the
- *    target's process would stop the siblings. */
+ *    target's process would stop the siblings;
+ *  - the master is wide (HE40/80) and some live row cannot be proven (see
+ *    inval_wide_proven). */
+
+/* How a live wide BSS is proven; a test seam, the production probe is the
+ * hostapd STATUS + nl80211 channel check the wide join itself uses. */
+static vap_wide_probe g_inval_wide_probe = vap_wide_probe_live;
+
+/* Under a wide (HE40/80) master the retired slave can rejoin only while every
+ * live row still passes the same proof (a restarted agent has lost it, a
+ * transient probe failure refuses it): anything unproven goes CAP-wide, which
+ * rebuilds the generation cold.  A narrow master needs no such proof. */
+static int inval_wide_proven(const struct cfg *c, int master,
+                             const struct own_entry *target)
+{
+    struct he5_wide want;
+    const struct own_entry *m = &g_own[master];
+    int phy = m->port >> 8;
+
+    if (!he5_wide_request(m->start, m->start_len, &want))
+        return 1;
+    for (int i = 0; i < OWN_MAX; i++) {
+        const struct own_entry *e = &g_own[i];
+        if (e == target || !vap_phy_row_cfg(e, phy)) continue;
+        if (!vap_wide_applied(c, e, m, vap_pervap_pid(e->ifname), &want,
+                              g_inval_wide_probe))
+            return 0;
+    }
+    return 1;
+}
+
 static int inval_scoped_ok(const struct cfg *c, uint16_t port)
 {
     const struct own_entry *e;
@@ -1812,6 +1842,8 @@ static int inval_scoped_ok(const struct cfg *c, uint16_t port)
     if (!g_pervap_all && vap_chan_freq(&g_own[master]) < 4900)
         return 0;
     if (vap_phy_pid(phy) > 0)
+        return 0;
+    if (!inval_wide_proven(c, master, e))
         return 0;
     {
         pid_t pid = e->pid > 0 ? (pid_t)e->pid : vap_pervap_pid(e->ifname);
@@ -1929,4 +1961,22 @@ static void inval_capwide(const struct cfg *c)
                "re-joining only\n");
         fflush(stdout);
     }
+}
+
+/* The session ended inside a 0x6017 burst.  A CAP-wide teardown that was
+ * already decided (an ineligible VAP was named) is still owed: dropping it
+ * would leave a changed master running under its old configuration.  Returns
+ * 1 when it ran. */
+static int inval_session_end(const struct cfg *c)
+{
+    int owed = g_inval_open && g_inval_capwide && !g_stopping;
+
+    inval_clear();
+    if (owed) {
+        printf("0x6017: session ended inside a burst; running the pending "
+               "CAP-wide teardown\n");
+        fflush(stdout);
+        inval_capwide(c);
+    }
+    return owed;
 }

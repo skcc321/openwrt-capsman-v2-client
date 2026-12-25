@@ -761,6 +761,7 @@ static int run_once(struct cfg *c)
     }
 
 out:
+    inval_session_end(c);
     cap_extmux_stop(c);
     dp_close_all();
 #ifdef CAPAGENT_LAB

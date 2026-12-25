@@ -75,6 +75,17 @@ static struct own_entry *row(int phy, int vapid, unsigned freq, pid_t pid)
     return e;
 }
 
+static int probe_ok, probes;
+
+static int fake_probe(const struct cfg *c, const struct own_entry *e,
+                      pid_t pid, int idx, const struct he5_wide *want)
+{
+    (void)c; (void)e; (void)pid; (void)idx;
+    assert(want->width == 3 && want->freq == 5180 && want->centre == 5210);
+    probes++;
+    return probe_ok;
+}
+
 int main(void)
 {
     char dir[] = "/tmp/cap-scoped-XXXXXX";
@@ -217,6 +228,63 @@ int main(void)
         assert(own_by_port(0x0100) && alive(p[0]));
     }
 
+    /* A wide (HE40/80) master: a scoped retire is only safe when the rest of
+     * the generation can be proven live (the retired slave rejoins under the
+     * same proof).  Otherwise the CAP-wide path, which rebuilds cold, runs. */
+    {
+        pid_t wp[3] = { spawn_named(fake, "hostapd: phy3-ap0"),
+                        spawn_named(fake, "hostapd: phy3-ap1"),
+                        spawn_named(fake, "hostapd: phy3-ap2") };
+        struct own_entry *wr[3];
+        for (int i = 0; i < 3; i++) {
+            wr[i] = row(3, i, 5180, wp[i]);
+            wr[i]->wide_pid = (int)wp[i];
+            wr[i]->wide_ifindex = 40 + i;
+        }
+        wr[0]->start_len = (uint16_t)add_chan_desc(wr[0]->start, 0, 5180, 3, 0x04, 5210);
+        assert(vap_pervap_wanted(3));
+        for (int i = 0; i < 3; i++) {
+            wr[i]->applied_len = 1;
+            wr[i]->applied_cfg_hash = vap_pervap_cfg_hash(wr[i], wr[0]);
+        }
+        /* nothing proves the live generation (no real BSS here): CAP-wide */
+        assert(inval_scoped_ok(&c, 0x0301) == 0);
+        assert(inval_scoped_retire(&c, 0x0301) == 0 && own_by_port(0x0301) && alive(wp[1]));
+        /* every kept row proven live: the slave may be retired alone */
+        g_inval_wide_probe = fake_probe;
+        probe_ok = 1; probes = 0;
+        for (int i = 0; i < 3; i++) {                 /* per-VAP pidfiles name the daemons */
+            char cf[200], pf[200];
+            vap_paths(wr[i]->ifname, cf, sizeof(cf), pf, sizeof(pf));
+            FILE *f = fopen(pf, "w"); assert(f);
+            fprintf(f, "%d\n", (int)wp[i]); fclose(f);
+        }
+        assert(inval_scoped_ok(&c, 0x0301) == 1 && probes == 2);   /* master + the other slave */
+        /* one kept sibling fails its probe: CAP-wide */
+        probe_ok = 0;
+        assert(inval_scoped_ok(&c, 0x0301) == 0);
+        probe_ok = 1;
+        /* an agent that restarted lost the proof (wide_pid zeroed on load) */
+        wr[2]->wide_pid = 0;
+        assert(inval_scoped_ok(&c, 0x0301) == 0);
+        wr[2]->wide_pid = (int)wp[2];
+        assert(inval_scoped_ok(&c, 0x0301) == 1);
+        /* a narrow master: no wide proof is asked for */
+        probes = 0;
+        { uint16_t keep = wr[0]->start_len;
+          wr[0]->start_len = (uint16_t)add_chan_desc(wr[0]->start, 0, 5180, 1, 0x04, 5180);
+          assert(inval_scoped_ok(&c, 0x0301) == 1 && probes == 0);
+          wr[0]->start_len = (uint16_t)add_chan_desc(wr[0]->start, 0, 5180, 3, 0x04, 5210);
+          assert(wr[0]->start_len == keep); }
+        g_inval_wide_probe = vap_wide_probe_live;
+        for (int i = 0; i < 3; i++) {
+            char cf[200], pf[200];
+            vap_paths(wr[i]->ifname, cf, sizeof(cf), pf, sizeof(pf));
+            unlink(pf);
+        }
+        for (int i = 0; i < 3; i++) { kill(wp[i], SIGKILL); waitpid(wp[i], NULL, 0); own_free(wr[i]); }
+    }
+
     /* Every band per-VAP (--per-vap-all-bands): the 2.4 GHz slave too, now
      * that each row has its own process. */
     g_pervap_all = 1;
@@ -235,6 +303,18 @@ int main(void)
     assert(alive(p[3]) && alive(q2) && alive(p[0]));
     assert(own_by_port(0x0000) && own_by_port(0x0002));
 
+    /* The session ends inside a burst that already decided CAP-wide: the
+     * teardown is still owed.  Nothing pending, or an agent that is stopping,
+     * owes nothing; either way the burst state is cleared. */
+    assert(inval_session_end(&c) == 0);                 /* nothing open */
+    inval_note(&c, 0x0100);                             /* master: CAP-wide */
+    assert(g_inval_capwide && g_inval_open);
+    assert(inval_session_end(&c) == 1);
+    assert(!g_inval_open && !g_inval_capwide && g_inval_n == 0);
+    inval_note(&c, 0x0100);
+    g_stopping = 1;
+    assert(inval_session_end(&c) == 0 && !g_inval_open);
+    g_stopping = 0;
     for (int i = 0; i < 4; i++) { kill(p[i], SIGKILL); waitpid(p[i], NULL, 0); }
     kill(q2, SIGKILL); waitpid(q2, NULL, 0);
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
