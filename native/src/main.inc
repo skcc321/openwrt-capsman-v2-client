@@ -374,8 +374,9 @@ static int run_once(struct cfg *c)
     build_join(body, c, &join_len, bootstrap ? csr : NULL, csrlen);
     if (send_msg(&ssl, TYPE_JOIN, 0, body, (uint16_t)join_len) != 0) goto out;
 
-    /* The opt-in 5 GHz AX rows are gated on the regulatory domain: request
-     * the configured country before the first NEWPHY reads it. */
+    /* The opt-in 5 GHz AX rows are gated on the regulatory domain: make sure the
+     * country in force is requested (a no-op after cc_session_start() unless that
+     * request failed) and visible before the first NEWPHY reads it. */
     he20_prepare_country();
     if (g_stopping) goto out;
     for (int phy = 0; phy < c->nradios; phy++) {

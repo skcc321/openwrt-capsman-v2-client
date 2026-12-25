@@ -315,9 +315,20 @@ static void session_start_test(void)
     assert(strstr(status_text(), "radio0 manager=none local=UA effective=UA source=local"));
     cc_session_start();                         /* every attempt: no second request */
     assert(sent_n == 1);
-    /* a manager value kept from an earlier session is what is requested again after a failed send */
+    /* a failed request is not cached: the next attempt sends again, exactly once */
+    reset("UA");
+    send_rc = -EPERM;
+    cc_session_start();
+    assert(sent_n == 1 && !g_cc_applied[0]);
+    send_rc = 0;
+    cc_session_start();
+    cc_session_start();
+    assert(sent_n == 2 && streq(g_cc_applied, "UA"));
+    /* a manager value kept from an earlier session is what the next attempt keeps requesting */
     note(0, 428);
-    assert(sent_n == 2 && streq(sent[1], "LV"));
+    assert(sent_n == 3 && streq(sent[2], "LV"));
+    cc_session_start();
+    assert(sent_n == 3);
     /* no source: nothing requested, but the status file says so */
     reset(NULL);
     cc_session_start();
@@ -326,7 +337,7 @@ static void session_start_test(void)
     reset("UA");
     g_wl_legacy = 1;
     cc_session_start();
-    assert(!sent_n);
+    assert(!sent_n && strstr(status_text(), "radio0 manager=none local=UA"));
     g_wl_legacy = 0;
     puts("session start requests the local fallback (offline cold start): PASS");
 }
