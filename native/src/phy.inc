@@ -1003,6 +1003,30 @@ static pid_t vap_wide_start_ready(int port, const struct he5_wide *want, const s
     return vap_wide_applied(c, e, &g_own[master], pid, want, vap_wide_probe_live) ? pid : 0;
 }
 
+/* A restarted agent (SIGKILL, init restart) finds its journaled wide
+ * hostapds alive but has lost the in-memory receipt, so the master was never
+ * re-ACKed and the CHR kept every slave INACTIVE.  Rebuild the receipt from
+ * the same live evidence a fresh start needs: the row must be capagent's,
+ * its journaled applied hash must match the current master context, and the
+ * per-VAP daemon found by pidfile/title must pass the probe (STATUS ENABLED,
+ * ieee80211ax=1, bss[0] == ifname, nl80211 channel == the wanted chandef).
+ * Nothing is adopted on any doubt; the caller then refuses the wide apply
+ * as before.  Returns 1 when the row now holds a verified receipt. */
+static int vap_wide_readopt(const struct cfg *c, struct own_entry *e,
+                            const struct own_entry *master, pid_t pid, int idx,
+                            const struct he5_wide *want, vap_wide_probe probe)
+{
+    if (e->wide_pid || e->wide_ifindex || pid <= 0 || e->owner != OWN_CAPAGENT ||
+        idx <= 0 || !e->applied_len ||
+        e->applied_cfg_hash != vap_pervap_cfg_hash(e, master))
+        return 0;
+    e->wide_pid = (int)pid;
+    e->wide_ifindex = idx;
+    if (vap_wide_applied(c, e, master, pid, want, probe)) return 1;
+    e->wide_pid = e->wide_ifindex = 0;
+    return 0;
+}
+
 static int vap_pervap_in_rows(const char *name, struct own_entry **rows, int n)
 {
     for (int i = 0; i < n; i++)
@@ -1100,6 +1124,9 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
             return VAP_WIDE_REFUSED;
         }
         if (live <= 0) continue;
+        if (wide && !e->wide_pid)
+            vap_wide_readopt(c, e, chan, live, (int)if_nametoindex(e->ifname),
+                             wide, vap_wide_probe_live);
         if (wide ? vap_wide_applied(c, e, chan, live, wide, vap_wide_probe_live) :
                    (e->applied_len == e->start_len &&
                     e->applied_hash == own_body_hash(e->start, e->start_len) &&
