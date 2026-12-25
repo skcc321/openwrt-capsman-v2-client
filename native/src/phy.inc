@@ -1805,7 +1805,7 @@ static int inval_scoped_ok(const struct cfg *c, uint16_t port)
     if (phy >= MAX_RADIOS || !(e = own_by_port(port)) ||
         e->owner != OWN_CAPAGENT || e->retiring || !e->ifname[0])
         return 0;
-    master = vap_phy_master(phy);
+    master = vap_phy_master(phy, NULL);
     if (master < 0 || &g_own[master] == e || (g_own[master].port & 0xff) ||
         g_own[master].owner != OWN_CAPAGENT)
         return 0;
