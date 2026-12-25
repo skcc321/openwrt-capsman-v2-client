@@ -342,7 +342,7 @@ static int he20_country_valid(void)
  * the world domain at NEWPHY time and the manager would get no AX rows. With
  * the opt-in on, request the configured country once before NEWPHY and wait,
  * bounded, until iw shows it. The gate still decides on the observed rules;
- * a timeout leaves the gate closed. Returns 1 when the country is visible. */
+ * after a timeout the per-PHY gate alone decides. Returns 1 when the country is visible. */
 static int he20_reg_wait_ms = 5000;
 static int (*he20_reg_request)(int early) = vap_set_regdomain; /* tests replace it */
 
@@ -355,6 +355,7 @@ static int he20_prepare_country(void)
         usleep(200 * 1000);
         if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
     }
+    if (g_stopping) return 0;
     fprintf(stderr, "he20: country %s not visible in every iw reg get section after %d ms; the per-PHY gate decides\n",
             g_vap_country, he20_reg_wait_ms);
     return 0;

@@ -173,7 +173,7 @@ matches the expected kernel chandef remain required before any RF use.
   (`he20_prepare_country`). The gate still decides on the observed rules; if
   the country does not appear in every section, the per-PHY gate alone decides
   (it still requires the configured country in the global rules and in the
-  radio's own section). Without this, a CAP
+  radio's own section when there is one). Without this, a CAP
   booted in world domain 00 (the installed RA80 state: global `00`,
   self-managed phy1 `US`) advertises no AX rows at all.
 - Known limits (reviewed, accepted for the canary, not fixed here): the wide
