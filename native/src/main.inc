@@ -249,6 +249,7 @@ static int run_once(struct cfg *c)
      * netdev/hostapd behaviour depends on it. */
     wl_classify(c);
     if (g_stopping) goto out;
+    cc_session_start();          /* local fallback country, also with no manager (country.inc) */
     cap_reset_session();
     c->manager = choose_manager(c, mgr, sizeof(mgr));
     if (g_stopping) goto out;
@@ -375,7 +376,6 @@ static int run_once(struct cfg *c)
 
     /* The opt-in 5 GHz AX rows are gated on the regulatory domain: request
      * the configured country before the first NEWPHY reads it. */
-    cc_status_write();
     he20_prepare_country();
     if (g_stopping) goto out;
     for (int phy = 0; phy < c->nradios; phy++) {

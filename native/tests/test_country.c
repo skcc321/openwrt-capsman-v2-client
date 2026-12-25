@@ -304,6 +304,33 @@ static void start_refusal_test(void)
     puts("START refusal (unreadable code elsewhere, conflict, failed request, no channel): PASS");
 }
 
+static void session_start_test(void)
+{
+    /* cold start, the manager is not reachable (and never was): the local value is requested
+     * and the status file exists, so `iw reg get` shows the fallback with no CHR */
+    reset("UA");
+    cc_session_start();
+    assert(sent_n == 1 && streq(sent[0], "UA"));
+    assert(strstr(status_text(), "global=UA requested=UA"));
+    assert(strstr(status_text(), "radio0 manager=none local=UA effective=UA source=local"));
+    cc_session_start();                         /* every attempt: no second request */
+    assert(sent_n == 1);
+    /* a manager value kept from an earlier session is what is requested again after a failed send */
+    note(0, 428);
+    assert(sent_n == 2 && streq(sent[1], "LV"));
+    /* no source: nothing requested, but the status file says so */
+    reset(NULL);
+    cc_session_start();
+    assert(!sent_n && strstr(status_text(), "global=none requested=none"));
+    /* netifd owns the BSSes: read-only */
+    reset("UA");
+    g_wl_legacy = 1;
+    cc_session_start();
+    assert(!sent_n);
+    g_wl_legacy = 0;
+    puts("session start requests the local fallback (offline cold start): PASS");
+}
+
 int main(void)
 {
     table_test();
@@ -320,6 +347,7 @@ int main(void)
     requested_flag_test();
     legacy_and_range_test();
     start_refusal_test();
+    session_start_test();
     unlink(CC_STATUS_FILE);
     puts("ALL country tests: PASS");
     return 0;

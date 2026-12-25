@@ -26,6 +26,9 @@ There is no built-in default country in the source or in the shipped configurati
   radios whose manager values disagree are listed as `conflict` in the status file.
 * A manager value lives in memory for the process lifetime: after an agent restart the local value is in force until
   the manager's next `0x500b`.
+* At the start of every connection attempt, before the manager is reachable, the country in force (the local value on
+  a cold start) is requested from the kernel (not in legacy mode): an AP that cannot reach its manager still shows its
+  fallback country in `iw reg get`.
 * Status: `cat /var/run/capagent-country` (global, applied, per radio: manager, local, effective, source).
 
 ## Residual risk
