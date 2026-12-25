@@ -10,7 +10,8 @@ Where the AP's regulatory country comes from, in order (`native/src/country.inc`
 2. **The local value**, only while the manager has sent none (cold start before the manager is reachable, offline
    fallback, factory reset): `COUNTRY=` in `capagent.conf` if set (explicit operator override of the fallback), else
    `wireless.radioN.country` of OpenWrt (the first radio that has one; an image can take its default from a build-time
-   variable, written by a uci-defaults step only where no country is set).
+   variable, written by a uci-defaults step only where no country is set; currently not effective on a factory first boot,
+   see Validation status).
 3. **Neither:** no country. A `0x6016` START on 5 GHz or 6 GHz, or one that names no channel when the VAP has no earlier
    channel, is refused with a log line, and the HE (`5ghz-ax`) path stays off. 2.4 GHz is not gated. The world domain
    `00` of the OpenWrt 25.12 wireless-regdb does not mark 5170-5250 NO-IR, so gating only HE would leave plain 5 GHz
@@ -67,4 +68,21 @@ not set `DONT_VERIFY_CERTIFICATE`.
 ## Validation status
 
 Host tests (`native/tests/test_country.c`, additions in `test_m1_he20.c`, `tests/test-openwrt-country-init.sh`) and fork
-CI. Hardware validation on the target: see the section below once it is filled in.
+CI.
+
+Hardware: one IPQ5018 + QCN6122 AP (a single unit, one firmware build) running an OpenWrt 25.12.7 image built from this
+branch and installed in flash, with a RouterOS 7.25.1 CHR manager in a lab; the production controller was not used. All
+rows use the installed image except the factory-default first boot, which was a RAM boot of the same image (a first
+boot from flash was not tested). PASS unless marked:
+
+| Check | Result |
+| --- | --- |
+| Offline cold start, local `UA`, manager unreachable | PASS: status `source=local`, `iw reg get` global and both self-managed phys `UA` (they showed `US` before) |
+| Manager country `UA` (profile) | PASS: status `source=manager`, global and both phys `UA`, 5 GHz channel list and the manager's channel offers follow `UA` |
+| Manager changed `UA` -> `DE` -> `UA` while running (local value `UA`) | PASS: the change to `DE` was picked up at the next `0x500b`, `WARNING ... differs from the local UA: the manager wins` was logged for `DE` (the return to `UA` matches the local value, so no warning), the domain was re-requested each time. The change is a CAP-wide re-provision: every BSS is recreated |
+| HE under `UA` (5 GHz `5ghz-ax`; 2.4 GHz HE is equally affected) | **NOT AVAILABLE on the tested unit and firmware**; we attribute it to the driver/firmware, not to this change: with `UA` every rule of both self-managed phys (2.4 and 5 GHz) shows `NO-HE` and the AP HE capability is absent. By the ath11k source this follows from the firmware's regulatory data for `UA` (a "no 11ax" PHY bit, mapped to `NO-HE`); the bitmap itself was not logged. The manager then offers only `5ghz-a/ac` and the `5ghz-ax` profile gets no channel, so no 5 GHz START happens. Under `DE` the same unit ran 8/8 BSS with HE80 (HE-MCS 11, 2 streams) |
+| 5 GHz VHT80 under `UA` (`5ghz-ac` profile) | PASS: 8/8 BSS, client VHT-MCS 9, 2 streams, 80 MHz |
+| Single-BSS edit and back (siblings keep their hostapd PID/start, clients keep their traffic) | PASS under `UA`/VHT80 (not repeated under `DE`/HE80) |
+| Neither source (`wireless.radioN.country` deleted, no manager) | PASS for the status (`global=none`, nothing requested, the kernel domain stays as it was). A running BSS is not stopped (see Limits). The START refusal itself is covered by host tests only: on RouterOS 7.25.1 unsetting the profile country made the manager send `LV`, so we could not produce this case with a reachable manager |
+| Factory-default first boot of the image (RAM boot) | **FAIL**: the build-time default is not applied. The first-boot uci-defaults step ran but `wireless.radioN.country` stayed empty; the same script run by hand sets it. Most likely the radios do not exist yet at that point (boot order: `wifi config`, `kmodloader`, uci-defaults; the ath11k radios are created later by hotplug), not confirmed by a trace. Expected (not tested on hardware) to work when an existing `/etc/config/wireless` already has the radio sections but no country, e.g. after an upgrade that keeps the settings; the installed unit got its `UA` that way, which is not a factory-default test |
+| `apk add` / `del` / `add` of the package (upgrade to a newer build restarts the agent without a manual restart; operator conf and enrolment kept) | PASS |
