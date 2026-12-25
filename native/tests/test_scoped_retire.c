@@ -275,7 +275,13 @@ int main(void)
         {
             struct he5_wide want = { .freq = 5180, .width = 3, .centre = 5210 };
             struct own_entry *m = wr[0];
-            for (int i = 0; i < 3; i++) wr[i]->wide_pid = wr[i]->wide_ifindex = 0;
+            for (int i = 0; i < 3; i++) {
+                wr[i]->wide_pid = wr[i]->wide_ifindex = 0;
+                wr[i]->applied_to.pid = (int)wp[i];
+                wr[i]->applied_to.ifindex = 40 + i;
+                wr[i]->applied_to.start_ticks = own_pid_start_ticks(wp[i]);
+                wr[i]->applied_to.context = vap_replay_context(wr[i], m, 1);
+            }
             probe_ok = 1; probes = 0;
             assert(!vap_wide_applied(&c, wr[1], m, wp[1], &want, fake_probe));
             /* probe refuses: nothing adopted */
@@ -292,7 +298,22 @@ int main(void)
             wr[1]->applied_len = 0;
             assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
             wr[1]->applied_len = 1;
-            assert(!wr[1]->wide_pid);
+            /* journaled identity no longer matches: other process, netdev,
+             * start time, VLAN (context) or a foreign owner */
+            { struct own_applied_identity ok = wr[1]->applied_to;
+              wr[1]->applied_to.pid++;
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->applied_to = ok; wr[1]->applied_to.ifindex++;
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->applied_to = ok; wr[1]->applied_to.start_ticks++;
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->applied_to = ok; wr[1]->vlan++;
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->vlan--;
+              wr[1]->owner = OWN_NONE;
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->owner = OWN_CAPAGENT; }
+            assert(!wr[1]->wide_pid && probes == 1 /* only the probe-refused call */);
             /* live and journaled: receipt rebuilt, then the normal proof holds */
             assert(vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
             assert(wr[1]->wide_pid == (int)wp[1] && wr[1]->wide_ifindex == 41);
