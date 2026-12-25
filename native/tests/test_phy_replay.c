@@ -80,7 +80,7 @@ int main(void)
         memcpy(e->start, body, n);
         e->start_len = (uint16_t)n;
     }
-    int master = vap_phy_master(0);
+    int master = vap_phy_master(0, NULL);
     assert(master >= 0 && g_own[master].port == 0);
     assert(!vap_pervap_wanted(0));
     for (int k = 0; k < 4; k++) {
@@ -95,7 +95,7 @@ int main(void)
     /* agent restart: forget everything, reload the journal */
     memset(g_own, 0, sizeof(g_own));
     own_load();
-    master = vap_phy_master(0);
+    master = vap_phy_master(0, NULL);
     assert(master >= 0);
     for (int k = 0; k < 4; k++) {
         char nm[32];
@@ -137,7 +137,7 @@ int main(void)
         struct cfg cfg;
         memset(&cfg, 0, sizeof(cfg));
         own_free(own_by_name("phy0-ap0"));
-        int m1 = vap_phy_master(0);
+        int m1 = vap_phy_master(0, NULL);
         assert(m1 >= 0 && g_own[m1].port == 1);
         for (int k = 1; k < 4; k++) {
             char nm[32];

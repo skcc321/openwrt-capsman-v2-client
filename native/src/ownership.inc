@@ -59,6 +59,7 @@
 #define OWN_NAME_MAX       32
 #define OWN_SECTION_MAX    32
 #define OWN_START_MAX      512
+#define VAP_WIDE_REFUSED   (-2) /* apply rejected before any launch or journal write */
 #define OWN_DEFAULT_STATE  OWN_RUN_DIR "/capagent-vaps.state"
 #define OWN_FALLBACK_STATE OWN_TMP_DIR "/capagent-vaps.state"
 
@@ -104,6 +105,8 @@ struct own_entry {
     uint32_t applied_cfg_hash;  /* hash of the configuration-relevant TLVs */
     uint16_t applied_len;       /* 0 = not in the live config */
     struct own_applied_identity applied_to;
+    pid_t wide_pid;             /* verified wide generation, never journaled */
+    int wide_ifindex;
     uint8_t start[OWN_START_MAX];
 };
 
@@ -747,6 +750,7 @@ static void own_load(void)
         e->owner = tmp.owner;
         e->ifindex = tmp.ifindex;
         e->pid = tmp.retiring ? 0 : tmp.pid;
+        e->wide_pid = e->wide_ifindex = 0;
         e->created = tmp.created;
         e->active = tmp.active;
         e->retiring = tmp.retiring;
@@ -1781,20 +1785,37 @@ static void own_drop_ssid_twins(const struct own_entry *keep, uint16_t port,
 #define own_drop_ssid_twins(keep, port, body, len) ((void)0)
 #endif
 
-static void own_note_start(const struct cfg *c, int port, const uint8_t *body,
+/* Only wide callers consume the result: a refused apply cannot ACK even if
+ * an earlier generation on the requested port still looks ready. */
+static int own_note_start(const struct cfg *c, int port, const uint8_t *body,
                            uint16_t len, const struct vap *vp, int ifindex,
-                           int managed)
+                           int managed, int (*wide_apply)(int, const struct cfg *))
 {
+    int phy = port >> 8;
     struct own_entry *e = own_by_port((uint16_t)port);
+    struct own_entry previous;
+    uint64_t previous_start_ms = 0;
+    int previous_dirty = g_own_dirty;
+
+    if (wide_apply) {
+        /* A deferred or read-only request must not become a journaled
+         * wide profile, even when there is already an incumbent row. */
+        if (phy < 0 || phy >= MAX_RADIOS || !body || !len || len > OWN_START_MAX ||
+            !managed || !c->vap_auto || ifindex <= 0 || !e || e->owner != OWN_CAPAGENT ||
+            !e->ifname[0] || wl_legacy() || own_forced_readonly(c) || own_nd_has(e->ifname, NULL, 0))
+            return 0;
+        previous = *e;
+        previous_start_ms = g_phy_start_ms[phy];
+    }
 
     if (e && e->retiring)
-        return;
+        return 0;
     if ((port >> 8) >= 0 && (port >> 8) < MAX_RADIOS)
         g_phy_start_ms[port >> 8] = own_now_ms();
     if (!e)
         e = own_alloc((uint16_t)port, NULL);
     if (!e)
-        return;
+        return 0;
     e->active = 1;
     if (ifindex > 0)
         e->ifindex = ifindex;
@@ -1813,16 +1834,32 @@ static void own_note_start(const struct cfg *c, int port, const uint8_t *body,
     }
     g_own_dirty = 1;
 
+    if (wide_apply) {
+        /* Apply sees the proposed row. A prelaunch refusal rolls it back;
+         * a postlaunch failure may have a running wide BSS and must keep
+         * its wide descriptor for conservative recovery. */
+        int applied = wide_apply(phy, c);
+        if (applied == VAP_WIDE_REFUSED) {
+            *e = previous;
+            g_phy_start_ms[phy] = previous_start_ms;
+            g_own_dirty = previous_dirty;
+            return 0;
+        }
+        own_save();
+        return applied > 0;
+    }
+
     if (!managed || !c->vap_auto || e->owner != OWN_CAPAGENT)
-        return;
+        return 0;
     if (own_forced_readonly(c))
-        return;
+        return 0;
     if (own_nd_has(e->ifname, NULL, 0)) {
         printf("own: %s appeared in netifd status, not starting\n", e->ifname);
         e->pid = 0;
         own_save();
-        return;
+        return 0;
     }
+
     /* A renumbered manager slot: retire the previous generation of the same
      * SSID before deciding whether the phy hostapd is up to date. */
     own_drop_ssid_twins(e, (uint16_t)port, body, len);
@@ -1836,7 +1873,7 @@ static void own_note_start(const struct cfg *c, int port, const uint8_t *body,
         fflush(stdout);
         vap_phy_apply(e->port >> 8, c);
         own_save();
-        return;
+        return 0;
     }
     if (e->pid && own_pid_alive(e->pid)) {
         /* The official manager re-sends 0x6016 with a body that differs in
@@ -1852,14 +1889,14 @@ static void own_note_start(const struct cfg *c, int port, const uint8_t *body,
             fflush(stdout);
             vap_phy_apply(e->port >> 8, c);
             own_save();
-            return;
+            return 0;
         }
         printf("vap: %s already running pid=%d, repeated 0x6016 ignored "
                "(body %s)\n", e->ifname, e->pid,
                same_body ? "identical" : "updated");
         g_own_dirty = 1;
         own_save();
-        return;
+        return 0;
     }
     /* A new start request gets a fresh bounded retry budget. */
     e->fail_count = 0;
@@ -1867,6 +1904,7 @@ static void own_note_start(const struct cfg *c, int port, const uint8_t *body,
     e->start_given_up = 0;
     own_try_start(c, e);
     own_save();
+    return 0;
 }
 
 static int own_ifname_for_port(int port, char *out, size_t n)

@@ -1449,8 +1449,8 @@ static void xm_log(void *ctx, const char *msg)
 
 /* Blocking one-shot hostapd ctrl command, used only on timeout/deauth and
  * resync paths — never in the EAPOL hot path. */
-static int cap_hostapd_ctrl(const struct cfg *c, const char *ifname,
-                            const char *cmd, char *reply, size_t rlen)
+static int cap_hostapd_query(const struct cfg *c, const char *ifname,
+                             const char *cmd, char *reply, size_t rlen, pid_t peer)
 {
     struct sockaddr_un sa, src;
     char path[108], aname[80];
@@ -1458,9 +1458,14 @@ static int cap_hostapd_ctrl(const struct cfg *c, const char *ifname,
     const char *dir = c->ext_ctrl_dir ? c->ext_ctrl_dir : c->ext_auth_dir;
 
     if (!dir || !ifname || !cmd || !reply || rlen < 2) return -1;
-    snprintf(path, sizeof(path), "%s/%s", dir, ifname);
-    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    n = snprintf(path, sizeof(path), "%s/%s", dir, ifname);
+    if (peer > 0 && (n < 0 || (size_t)n >= sizeof(path))) return -1;
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | (peer > 0 ? SOCK_NONBLOCK : 0), 0);
     if (fd < 0) return -1;
+    if (peer > 0) {
+        int one = 1;
+        if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) < 0) goto out;
+    }
     memset(&src, 0, sizeof(src));
     src.sun_family = AF_UNIX;
     n = snprintf(aname, sizeof(aname), "capagent.%ld.%s", (long)getpid(),
@@ -1481,15 +1486,35 @@ static int cap_hostapd_ctrl(const struct cfg *c, const char *ifname,
     {
         struct pollfd pf = { .fd = fd, .events = POLLIN, .revents = 0 };
         if (poll(&pf, 1, 300) <= 0) goto out;
-        n = (int)recv(fd, reply, rlen - 1, 0);
+        if (peer > 0) {
+            union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(struct ucred))]; } aux;
+            struct iovec iov = { .iov_base = reply, .iov_len = rlen - 1 };
+            struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+                .msg_control = aux.bytes, .msg_controllen = sizeof(aux.bytes) };
+            n = (int)recvmsg(fd, &msg, 0);
+            if (n <= 0 || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+                memchr(reply, '\0', n)) goto out;
+            struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+            if (!cm || cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_CREDENTIALS ||
+                cm->cmsg_len != CMSG_LEN(sizeof(struct ucred))) goto out;
+            struct ucred cred;
+            memcpy(&cred, CMSG_DATA(cm), sizeof(cred));
+            if (cred.pid != peer) goto out;
+        } else n = (int)recv(fd, reply, rlen - 1, 0);
         if (n < 0) goto out;
         reply[n] = 0;
-        reply[strcspn(reply, "\r\n")] = 0;
+        if (peer <= 0) reply[strcspn(reply, "\r\n")] = 0;
         r = 0;
     }
 out:
     close(fd);
     return r;
+}
+
+static int cap_hostapd_ctrl(const struct cfg *c, const char *ifname,
+                            const char *cmd, char *reply, size_t rlen)
+{
+    return cap_hostapd_query(c, ifname, cmd, reply, rlen, 0);
 }
 
 static int xm_on_eapol(void *ctx, const struct extmux_vap *v,

@@ -132,6 +132,7 @@
 
 static uint64_t g_sta_ident;   /* last manager station-level ident */
 static struct extmux *g_extmux; /* W8 multi-VAP ext-auth relay, or NULL */
+static const char *g_vap_country; /* --country: the legacy VAP path applies the hint */
 static int g_phy_map[MAX_RADIOS] = { 0,1,2,3,4,5,6,7 };
 static int real_phy(int phy)
 {
@@ -246,9 +247,10 @@ static int  own_claim(const struct cfg *c, int phy, int vapid,
                       const char *preferred, const uint8_t mac[6],
                       char *ifname, size_t ifname_len,
                       int *ifindex, int *managed);
-static void own_note_start(const struct cfg *c, int port,
+static int  own_note_start(const struct cfg *c, int port,
                            const uint8_t *body, uint16_t len,
-                           const struct vap *vp, int ifindex, int managed);
+                           const struct vap *vp, int ifindex, int managed,
+                           int (*wide_apply)(int, const struct cfg *));
 static void own_service(const struct cfg *c);
 static void own_init(struct cfg *c);
 static void own_inspect(struct cfg *c);

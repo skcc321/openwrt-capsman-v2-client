@@ -332,7 +332,7 @@ static int claim_start(struct cfg *c, int phy, int vapid, const char *name_exp)
     vp.freq = 2437;
     if (r > 0 && idx > 0)
         own_note_start(c, (phy << 8) | vapid, body, sizeof(body),
-                       &vp, idx, managed);
+                       &vp, idx, managed, 0);
     if (name_exp)
         check(!strcmp(ifname, name_exp), "claimed expected ifname");
     return r > 0 && managed ? idx : 0;
@@ -480,7 +480,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
         struct own_entry *e = own_by_port(base + w);
         pid[w] = per_vap ? 2101 + w : 2100;
         body[7] = '0' + w;
-        own_note_start(&T, base + w, body, sizeof(body), &v, idx[w], 0);
+        own_note_start(&T, base + w, body, sizeof(body), &v, idx[w], 0, NULL);
         e->pid = pid[w];
         g_pid_alive[pid[w]] = 1;
         own_mark_applied(e, own_cfg_hash(body, sizeof(body)), test_replay_context(e));
@@ -499,7 +499,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
     int stayed = 1, created_kept = 1;
     for (int w = 0; w < 4; w++) {
         body[7] = '0' + w;
-        own_note_start(&T, base + w, body, sizeof(body), NULL, idx[w], 1);
+        own_note_start(&T, base + w, body, sizeof(body), NULL, idx[w], 1, NULL);
         struct own_entry *e = own_by_port(base + w);
         stayed &= e && e->owner == OWN_CAPAGENT && e->pid == pid[w] &&
                   e->ifindex == idx[w];
@@ -515,7 +515,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
     if (scenario == REPLAY_PENDING) {
         body[7] = 'p';
         /* The latest desired START is journaled, but never applied. */
-        own_note_start(&T, base, body, sizeof(body), NULL, idx[0], 0);
+        own_note_start(&T, base, body, sizeof(body), NULL, idx[0], 0, NULL);
         check(own_save() == 0, "save pending desired START");
     } else if (scenario == REPLAY_STALE) {
         struct own_entry *e = own_by_port(base);
@@ -588,7 +588,7 @@ static void test_applied_replay(int per_vap, enum replay_case scenario)
 
     int before = g_starts;
     body[7] = 'x';
-    own_note_start(&T, base, body, sizeof(body), NULL, idx[0], 1);
+    own_note_start(&T, base, body, sizeof(body), NULL, idx[0], 1, NULL);
     check(g_starts == before + 1, "changed profile after replay requests Apply");
 }
 
@@ -696,7 +696,7 @@ static void test_probe_unknown_then_retry(void)
                           &idx, &managed);
         check(r == 0 && idx == 0, "claim deferred while ubus is unusable");
         check(entry_owner(0) == OWN_PENDING, "port is PENDING");
-        own_note_start(&T, 0, body, sizeof(body), &vp, 0, 0);
+        own_note_start(&T, 0, body, sizeof(body), &vp, 0, 0, 0);
         check(g_starts == 0, "no hostapd while deferred");
     }
     g_create_fail = 0;
@@ -853,6 +853,106 @@ static void test_package_removal_retires_created_netdevs(void)
     check(!g_own[0].used && g_own[1].used, "created row dropped, adopted kept");
 }
 
+static int refused_wide_calls;
+
+static int refuse_wide_before_launch(int phy, const struct cfg *c)
+{
+    (void)phy; (void)c;
+    refused_wide_calls++;
+    return VAP_WIDE_REFUSED;
+}
+
+static void test_refused_wide_keeps_narrow(void)
+{
+    static const uint8_t wide[] = {
+        0, 0x0a, 0, 26, 0, 0x0b, 0, 4, 0, 0, 0x14, 0x3c,
+        0, 0x0c, 0, 1, 3, 0, 0x0d, 0, 4, 0, 0, 0x14, 0x5a,
+        0, 0x10, 0, 1, 4,
+    };
+    set_nd("{}");
+    reset_all();
+    int idx = claim_start(&T, 0, 0, "phy0-ap0");
+    struct own_entry *e = own_by_port(0);
+    check(idx > 0 && e && own_pid_alive(e->pid), "narrow incumbent is live before wide START");
+    if (!e || idx <= 0) return;
+    struct own_entry before = *e;
+    int starts = g_starts, stops = g_stops;
+    struct vap vp = { .freq = 5180 };
+
+    refused_wide_calls = 0;
+    check(!own_note_start(&T, 0, wide, sizeof(wide), &vp, 0, 0, refuse_wide_before_launch) &&
+          !refused_wide_calls, "deferred wide START never invokes apply");
+    check(!own_note_start(&T, 1, wide, sizeof(wide), &vp, 0, 0, refuse_wide_before_launch) &&
+          !own_by_port(1), "deferred wide START cannot create a pending sibling row");
+    check(e->start_len == before.start_len && e->freq == before.freq &&
+          !memcmp(e->start, before.start, before.start_len), "deferred wide START leaves narrow body intact");
+    check(!own_note_start(&T, 0, wide, sizeof(wide), &vp, idx, 1, refuse_wide_before_launch) &&
+          refused_wide_calls == 1, "wide apply reports prelaunch incumbent refusal");
+    check(e->start_len == before.start_len && e->freq == before.freq && e->pid == before.pid &&
+          !memcmp(e->start, before.start, before.start_len), "refused wide apply restores narrow row");
+    check(!g_own_dirty, "refusals did not dirty the narrow journal");
+
+    own_save();
+    memset(g_own, 0, sizeof(g_own));
+    own_load();
+    e = own_by_port(0);
+    check(e && e->start_len == before.start_len && e->pid == before.pid &&
+          !memcmp(e->start, before.start, before.start_len) && !own_by_port(1),
+          "journal reload restores narrow incumbent, no wide START or sibling");
+    own_restore_vaps(&T);
+    check(own_pid_alive(before.pid) && g_starts == starts && g_stops == stops,
+          "restore re-adopts narrow incumbent without starting or stopping it");
+    /* The existing v1 loader doesn't restore applied_len; the first narrow
+     * resend can do its normal missing-row rebuild. Reconcile must settle. */
+    own_note_start(&T, 0, before.start, before.start_len, NULL, idx, 1, NULL);
+    int after_resend = g_starts;
+    own_service(&T);
+    e = own_by_port(0);
+    check(e && own_pid_alive(e->pid) && e->start_len == before.start_len &&
+          !memcmp(e->start, before.start, before.start_len) &&
+          after_resend <= starts + 1 && g_starts == after_resend,
+          "narrow resend and reconcile converge after wide refusal");
+}
+
+static void test_v1_journal_layout(void)
+{
+    static const char v1[] =
+        "# capagent ownership v1: port ifname ifindex pid owner "
+        "created active bssid vlan freq section start\n"
+        "port=0302 ifname=phy3-ap2 ifindex=12 owner=capagent pid=77 "
+        "created=1 active=1 handed=0 app_len=0 app_hash=00000000 "
+        "bssid=02:11:22:33:44:55 vlan=20 freq=5180 section=- start=000300046c616231\n";
+    static const uint8_t start[] = {0, 3, 0, 4, 'l', 'a', 'b', '1'};
+    char text[1024];
+    reset_all();
+    FILE *f = fopen(g_own_path, "w");
+    check(f != NULL, "open v1 journal fixture");
+    if (!f) return;
+    check(fputs(v1, f) >= 0, "write v1 journal fixture");
+    fclose(f);
+    own_load();
+    struct own_entry *e = own_by_port(0x0302);
+    check(e && e->owner == OWN_CAPAGENT && e->pid == 77 && e->ifindex == 12 &&
+          e->vlan == 20 && e->freq == 5180 && e->start_len == sizeof(start) &&
+          !memcmp(e->start, start, sizeof(start)), "read pre-wide v1 journal and START bytes");
+    if (!e) return;
+    e->wide_pid = 77;
+    e->wide_ifindex = 12;
+    own_save();
+    f = fopen(g_own_path, "r");
+    check(f != NULL, "open saved journal");
+    if (!f) return;
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = 0;
+    check(n > 0 && !strstr(text, "wide") && strstr(text, "start=000300046c616231"),
+          "journal keeps START bytes and carries no wide proof");
+    own_load();
+    e = own_by_port(0x0302);
+    check(e && e->start_len == sizeof(start) && !memcmp(e->start, start, sizeof(start)) &&
+          !e->wide_pid && !e->wide_ifindex, "v1 reload retained START but not in-memory wide proof");
+}
+
 int main(void)
 {
     char dir[256];
@@ -894,6 +994,8 @@ int main(void)
     test_netifd_readonly_and_forced();
     test_reload_recreate();
     test_package_removal_retires_created_netdevs();
+    test_refused_wide_keeps_narrow();
+    test_v1_journal_layout();
 
     if (failures) {
         printf("%d FAILURE(S)\n", failures);

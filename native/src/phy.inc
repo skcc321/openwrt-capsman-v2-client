@@ -250,7 +250,7 @@ static pid_t vap_phy_pid_for_ifname(const char *ifname)
  * substring scan on purpose: with a shared multi-BSS hostapd the title names
  * only the primary interface, and a substring match could kill the whole
  * radio from a per-row stop path. */
-static pid_t vap_pervap_title_pid(const char *ifname)
+static pid_t vap_pervap_title_other_pid(const char *ifname, pid_t ignore)
 {
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -264,7 +264,7 @@ static pid_t vap_pervap_title_pid(const char *ifname)
         const char *t = NULL;
         ssize_t n;
         int fd;
-        if (!end || *end || c <= 0 || pid_is_zombie((pid_t)c)) continue;
+        if (!end || *end || c <= 0 || c == ignore || pid_is_zombie((pid_t)c)) continue;
         if (!vap_proc_is_hostapd((pid_t)c)) continue;
         snprintf(p, sizeof(p), "/proc/%ld/cmdline", c);
         fd = open(p, O_RDONLY);
@@ -283,6 +283,11 @@ static pid_t vap_pervap_title_pid(const char *ifname)
     }
     closedir(d);
     return found;
+}
+
+static pid_t vap_pervap_title_pid(const char *ifname)
+{
+    return vap_pervap_title_other_pid(ifname, 0);
 }
 
 /* Stop one per-VAP hostapd and remove its pid file.  Resolve the pid exactly
@@ -316,10 +321,7 @@ static void vap_pervap_stop_ifname(const char *ifname)
     unlink(pidf);
 }
 
-/* Every per-VAP hostapd of one real phy: the journal rows, every netdev the
- * phy currently exposes under a capagent name, and any vap-*.pid left by an
- * older journal/slot.  Called before a phy rebuild, a width change and a
- * mode switch, so no stale process can own the radio or a vif. */
+/* Baseline teardown for a logical radio. Wide apply does not use this. */
 static void vap_pervap_stop_phy(int phy)
 {
     char dirp[128];
@@ -510,7 +512,7 @@ static void vap_phy_bss(FILE *f, const char *kw, const struct own_entry *e,
         fprintf(f, "driver=nl80211\nauth_algs=1\n");
         vap_write_channel(f, chan_freq, vap_mgr_width(chv, cl),
                           chan_freq >= 5925 && phy_has_eht(ch->port >> 8) &&
-                          hostapd_has_eht());
+                          hostapd_has_eht(), vap_mgr_band(chv, cl));
     }
     /* dtim-period is per VAP (0x6016 TLV 0x24, a u32). */
     if (dtv && dtl >= 4) {
@@ -577,14 +579,15 @@ static int vap_phy_row_cfg(const struct own_entry *e, int phy)
            (e->port >> 8) == phy;
 }
 
-static int vap_phy_master(int phy)
+static int vap_phy_master(int phy, int *count)
 {
-    int master = -1;
+    int master = -1, n = 0;
     for (int i = 0; i < OWN_MAX; i++) {
-        if (vap_phy_row_cfg(&g_own[i], phy) &&
-            (master < 0 || g_own[i].port < g_own[master].port))
-            master = i;
+        if (!vap_phy_row_cfg(&g_own[i], phy)) continue;
+        n++;
+        if (master < 0 || (g_own[i].port & 0xff) < (g_own[master].port & 0xff)) master = i;
     }
+    if (count) *count = n;
     return master;
 }
 
@@ -840,7 +843,7 @@ static uint32_t vap_replay_cfg_hash(const struct own_entry *e)
 {
     int phy = e->port >> 8;
     if (phy >= MAX_RADIOS) return 0;
-    int master = vap_phy_master(phy);
+    int master = vap_phy_master(phy, NULL);
     if (master < 0) return 0;
     const struct own_entry *chan = &g_own[master];
     int per_vap = vap_pervap_wanted(phy);
@@ -855,6 +858,108 @@ static uint32_t vap_replay_cfg_hash(const struct own_entry *e)
         return 0;
     return per_vap ? vap_pervap_cfg_hash(e, chan)
                    : own_cfg_hash(e->start, e->start_len);
+}
+
+static int cap_start_blocks_ax5(const uint8_t *body, size_t len, int port);
+
+static int vap_wide_same(const struct he5_wide *a, const struct he5_wide *b)
+{
+    return a->freq == b->freq && a->width == b->width && a->centre == b->centre;
+}
+
+/* Do not let a narrow START replace the last wide descriptor and then run
+ * baseline teardown. A live receipt or a live daemon on a cached wide row
+ * is enough to require cold exit, not enough to authorize sending a signal. */
+static int vap_phy_has_live_wide(int phy)
+{
+    int rp = real_phy(phy);
+    for (int i = 0; i < OWN_MAX; i++) {
+        const struct own_entry *e = &g_own[i];
+        if (!e->used || real_phy(e->port >> 8) != rp) continue;
+        if (e->wide_ifindex > 0 && own_pid_alive(e->wide_pid)) return 1;
+        if (he5_wide_request(e->start, e->start_len, NULL) &&
+            (own_pid_alive(e->pid) || (e->ifname[0] &&
+             (vap_pervap_pid(e->ifname) > 0 || vap_pervap_title_pid(e->ifname) > 0))))
+            return 1;
+    }
+    return 0;
+}
+
+/* Incoming and journaled bodies reach this gate before applying a PHY.
+ * An experimental row must never be rendered under a different chandef. */
+static int vap_phy_wide_plan(int phy, int master, struct he5_wide *out)
+{
+    if (master < 0) return 0;
+    const struct own_entry *m = &g_own[master];
+    int wide = he5_wide_request(m->start, m->start_len, out);
+    if (wide && (!he20_discovery_enabled() || cap_start_blocks_ax5(m->start, m->start_len, m->port)))
+        return -1;
+    for (int i = 0; i < OWN_MAX; i++) {
+        const struct own_entry *e = &g_own[i];
+        struct he5_wide w;
+        if (i == master || !vap_phy_row_cfg(e, phy) ||
+            !he5_wide_request(e->start, e->start_len, &w)) continue;
+        if (!wide || !vap_wide_same(out, &w) ||
+            cap_start_blocks_ax5(e->start, e->start_len, e->port)) return -1;
+    }
+    return wide;
+}
+
+static int vap_wide_evidence(const char *status, const char *ifname,
+                             const struct nl_ap_channel *live, const struct he5_wide *want)
+{
+    unsigned state = 0, he = 0, bss = 0;
+    size_t len = strlen(ifname);
+    for (const char *p = status; *p;) {
+        const char *end = strchr(p, '\n');
+        if (!end) return 0;
+        size_t n = end - p;
+        if (!strncmp(p, "state=", 6) && (state++ || n != 13 || memcmp(p, "state=ENABLED", n))) return 0;
+        if (!strncmp(p, "ieee80211ax=", 12) && (he++ || n != 13 || p[12] != '1')) return 0;
+        if (!strncmp(p, "bss[0]=", 7) && (bss++ || n != 7 + len || memcmp(p + 7, ifname, len))) return 0;
+        p = end + 1;
+    }
+    return state && he && bss && live->freq == want->freq && live->centre == want->centre &&
+           ((want->width == 2 && live->width == NL80211_CHAN_WIDTH_40) ||
+            (want->width == 3 && live->width == NL80211_CHAN_WIDTH_80));
+}
+
+typedef int (*vap_wide_probe)(const struct cfg *, const struct own_entry *,
+                              pid_t, int, const struct he5_wide *);
+
+static int vap_wide_probe_live(const struct cfg *c, const struct own_entry *e,
+                               pid_t pid, int idx, const struct he5_wide *want)
+{
+    char status[4096];
+    struct nl_ap_channel live;
+    return pid > 0 && idx > 0 && (int)if_nametoindex(e->ifname) == idx &&
+           cap_hostapd_query(c, e->ifname, "STATUS", status, sizeof(status), pid) == 0 &&
+           nl_get_iface(idx, real_phy(e->port >> 8), &live) == NL80211_IFTYPE_AP &&
+           vap_wide_evidence(status, e->ifname, &live, want) &&
+           (int)if_nametoindex(e->ifname) == idx && own_pid_alive(pid);
+}
+
+/* The proof is not journaled and is tied to the applied configuration.
+ * A cached PID, even if live, is not enough. Reprobe on duplicates. */
+static int vap_wide_applied(const struct cfg *c, const struct own_entry *e,
+                            const struct own_entry *master, pid_t pid,
+                            const struct he5_wide *want, vap_wide_probe probe)
+{
+    return e->owner == OWN_CAPAGENT && e->applied_len &&
+           e->applied_cfg_hash == vap_pervap_cfg_hash(e, master) &&
+           pid > 0 && pid == e->wide_pid && e->wide_ifindex > 0 &&
+           probe(c, e, pid, e->wide_ifindex, want);
+}
+
+static pid_t vap_wide_start_ready(int port, const struct he5_wide *want, const struct cfg *c)
+{
+    struct own_entry *e = own_by_port(port);
+    int phy = port >> 8, master = vap_phy_master(phy, NULL);
+    struct he5_wide plan;
+    if (!e || vap_phy_pid(phy) > 0 || own_forced_readonly(c) || own_nd_has(e->ifname, NULL, 0) ||
+        vap_phy_wide_plan(phy, master, &plan) != 1 || !vap_wide_same(want, &plan)) return 0;
+    pid_t pid = vap_pervap_pid(e->ifname);
+    return vap_wide_applied(c, e, &g_own[master], pid, want, vap_wide_probe_live) ? pid : 0;
 }
 
 static int vap_pervap_in_rows(const char *name, struct own_entry **rows, int n)
@@ -911,11 +1016,12 @@ static void vap_pervap_prune_phy(int phy, struct own_entry **rows, int n)
     }
 }
 
-static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
+static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
+                                 const struct he5_wide *wide)
 {
     struct own_entry *rows[OWN_MAX];
     struct own_entry *chan;
-    int n = 0, master = vap_phy_master(phy), ok = 0, failed = 0, anylive = 0;
+    int n = 0, master = vap_phy_master(phy, NULL), ok = 0, failed = 0, anylive = 0;
     int rp = real_phy(phy);
     static uint64_t last_start_ms[16];
 
@@ -923,9 +1029,9 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         struct own_entry *e = &g_own[i];
         if (!vap_phy_row_cfg(e, phy)) continue;
         rows[n++] = e;
-        if (vap_pervap_pid(e->ifname) > 0) anylive = 1;
+        if (!wide && vap_pervap_pid(e->ifname) > 0) anylive = 1;
     }
-    if (!n || master < 0) return -1;
+    if (!n || master < 0) return wide ? VAP_WIDE_REFUSED : -1;
     /* The master row is the radio's channel context for every process:
      * its 0x6016 0x0a descriptor is the real freq/width; a sibling's 0x500b
      * frequency can be a placeholder (2412 for a 6 GHz profile). */
@@ -935,10 +1041,11 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
     /* Remove daemons that are not part of the current row set.  Leftover
      * netdevs can only be dropped when nothing is alive; deleting a vif
      * under a live hostapd kills the whole radio. */
-    vap_pervap_prune_phy(phy, rows, n);
-    if (!anylive)
-        vap_phy_stop(phy);          /* also clears a shared-mode daemon */
-    vap_phy_drop_leftovers(phy);
+    if (!wide) {
+        vap_pervap_prune_phy(phy, rows, n);
+        if (!anylive) vap_phy_stop(phy); /* baseline shared → per-VAP transition */
+        vap_phy_drop_leftovers(phy);
+    }
 
     /* Keep healthy daemons, stop only a row whose configuration or whose
      * master channel context changed. */
@@ -946,11 +1053,20 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
     for (int k = 0; k < n; k++) {
         struct own_entry *e = rows[k];
         pid_t live = vap_pervap_pid(e->ifname);
+        if (wide && (vap_pervap_title_other_pid(e->ifname, live) > 0 ||
+                     (e->pid != live && own_pid_alive(e->pid)))) {
+            fprintf(stderr, "vap: %s: conflicting live PID; wide apply needs a cold start\n", e->ifname);
+            return VAP_WIDE_REFUSED;
+        }
         if (live <= 0) continue;
-        if (e->applied_len == e->start_len &&
-            e->applied_hash == own_body_hash(e->start, e->start_len) &&
-            e->applied_cfg_hash == vap_pervap_cfg_hash(e, chan)) {
-            keep[k] = 1;
+        if (wide ? vap_wide_applied(c, e, chan, live, wide, vap_wide_probe_live) :
+                   (e->applied_len == e->start_len &&
+                    e->applied_hash == own_body_hash(e->start, e->start_len) &&
+                    e->applied_cfg_hash == vap_pervap_cfg_hash(e, chan))) {
+            keep[k] = (int)live;
+            /* Finish preflight for every wide row before touching any of
+             * the keepers. A conflict here must leave the journal untouched. */
+            if (wide) continue;
             e->pid = (int)live;
             e->ifindex = if_nametoindex(e->ifname);
             if (e->ifindex > 0) {
@@ -959,6 +1075,11 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
                                 e->bssid, c);
             }
             continue;
+        }
+        if (wide) {
+            fprintf(stderr, "vap: %s: live BSS cannot be reused for wide apply; cold start required\n",
+                    e->ifname);
+            return VAP_WIDE_REFUSED;
         }
         printf("vap: phy%d: %s profile changed, restarting its hostapd\n",
                phy, e->ifname);
@@ -984,8 +1105,20 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         picked[pick] = 1;
         struct own_entry *e = rows[pick];
         if (keep[pick]) {
+            if (wide) {
+                e->pid = keep[pick];
+                e->ifindex = e->wide_ifindex;
+                own_mirror(e);
+                cap_vap_refresh(phy, e->port & 0xff, e->ifindex, e->ifname,
+                                e->bssid, c);
+            }
             ok++;
             continue;
+        }
+        e->wide_pid = e->wide_ifindex = 0;
+        if (wide) {
+            e->applied_len = 0;
+            e->pid = 0;
         }
         if (last_start_ms[r0]) {
             uint64_t now = own_now_ms();
@@ -1011,7 +1144,12 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         if (!f) { failed++; continue; }
         vap_phy_logger(f);
         vap_phy_bss(f, "interface", e, c, 1, 1, chan);
-        fclose(f);
+        int config_ok = !ferror(f);
+        if (fclose(f) != 0) config_ok = 0;
+        if (wide && (!config_ok || (unlink(logf) != 0 && errno != ENOENT))) {
+            failed++;
+            continue;
+        }
         unlink(pidf);
         last_start_ms[r0] = own_now_ms();
         struct hostapd_ctrl ctrl = {
@@ -1042,11 +1180,21 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
             int wst = 0;
             if (waitpid(pid, &wst, WNOHANG) == 0) hp = pid;
         }
+        if (wide) {
+            /* Only this foreground child may prove a new generation. */
+            int idx = if_nametoindex(e->ifname);
+            if (ready > 0 && !reaped && vap_wide_probe_live(c, e, pid, idx, wide)) {
+                hp = e->wide_pid = pid;
+                e->wide_ifindex = idx;
+            } else ready = 0;
+        }
         if (ready <= 0) {
             printf("vap: phy%d: %s hostapd not ready (%d), see %s\n", phy,
                    e->ifname, ready, logf);
             fflush(stdout);
-            if (hp > 0) own_stop_pid((int)hp);
+            if (wide) {
+                if (!reaped && waitpid(pid, NULL, WNOHANG) == 0) own_stop_pid(pid);
+            } else if (hp > 0) own_stop_pid((int)hp);
             else if (pid > 0) own_stop_pid((int)pid);
             e->applied_len = 0;
             failed++;
@@ -1058,7 +1206,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c)
         e->fail_count = 0;
         e->retry_at = 0;
         e->start_given_up = 0;
-        e->ifindex = if_nametoindex(e->ifname);
+        e->ifindex = wide ? e->wide_ifindex : (int)if_nametoindex(e->ifname);
         own_mark_applied(e, vap_pervap_cfg_hash(e, chan),
                          vap_replay_context(e, chan, 1));
         if (e->ifindex > 0) own_mirror(e);
@@ -1193,6 +1341,29 @@ static int vap_phy_apply(int phy, const struct cfg *c)
     if (phy < 0 || phy >= MAX_RADIOS) return -1;
     if (g_stopping || wl_legacy()) return -1;
 
+    int n, master = vap_phy_master(phy, &n);
+    struct he5_wide plan;
+    int wide = vap_phy_wide_plan(phy, master, &plan);
+    if (wide < 0 || (wide && (!c->vap_auto || own_forced_readonly(c) ||
+                              (!c->ext_ctrl_dir && !c->ext_auth_dir)))) {
+        fprintf(stderr, "vap: phy%d: refusing wide AX apply (cached or current)\n", phy);
+        return VAP_WIDE_REFUSED;
+    }
+    if (wide ? vap_phy_pid(phy) > 0 : vap_phy_has_live_wide(phy)) {
+        fprintf(stderr, "vap: phy%d: refusing mixed wide/non-wide apply; cold transition required\n", phy);
+        return wide ? VAP_WIDE_REFUSED : -1;
+    }
+    if (wide) {
+        for (int i = 0; i < OWN_MAX; i++) {
+            const struct own_entry *e = &g_own[i];
+            if (!vap_phy_row_cfg(e, phy)) continue;
+            if (e->owner != OWN_CAPAGENT || own_nd_has(e->ifname, NULL, 0) ||
+                mlme_owns_port(e->port)) return VAP_WIDE_REFUSED;
+        }
+        /* The per-VAP path already spaces actual launches, not duplicates. */
+        return vap_phy_apply_per_vap(phy, c, &plan);
+    }
+
     /* Solo (one identity, several logical radios on one real phy) starts one
      * hostapd per logical radio in a burst.  The driver/hostapd needs the
      * previous AP to be stable before the next NEW_INTERFACE; otherwise the
@@ -1225,12 +1396,6 @@ static int vap_phy_apply(int phy, const struct cfg *c)
      * model.  Static `bss=` setup always issues NL80211_CMD_NEW_INTERFACE for
      * a secondary, so leaving our netdev in place only makes hostapd delete
      * and re-create it behind our back (the -23 churn). */
-    int n = 0, master = vap_phy_master(phy);
-    for (int i = 0; i < OWN_MAX; i++) {
-        struct own_entry *e = &g_own[i];
-        if (!vap_phy_row_cfg(e, phy)) continue;
-        n++;
-    }
     if (vap_dbg_phy()) {
         printf("dbg-phy: phy%d apply entered n=%d master=%d\n", phy, n, master);
         vap_phy_dump_rows(phy, n, master);
@@ -1254,7 +1419,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
      * that works on mt76x02 and 6 GHz.  Each row has its own config/pid/log
      * and is started, kept and stopped independently. */
     if (vap_pervap_wanted(phy))
-        return vap_phy_apply_per_vap(phy, c);
+        return vap_phy_apply_per_vap(phy, c, NULL);
 
     /* Idempotent: a live hostapd that already carries exactly these rows must
      * not be restarted.  Every caller (reconcile, retry, auto-heal) used to

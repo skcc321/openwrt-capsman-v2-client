@@ -197,7 +197,21 @@ static int hostapd_has_eht(void)
 /* hostapd channel lines for one VAP.  wcode is the manager's 0x0c width code.
  * A VHT80 BSS needs both vht_oper_chwidth and the centre-frequency index,
  * otherwise hostapd's DFS start-channel computation fails even on ch36. */
-static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
+static int vap_mgr_band(const uint8_t *chv, uint16_t cl)
+{
+    size_t p = 0;
+    while (p + 4 <= cl) {
+        uint16_t t = rd16(chv + p), l = rd16(chv + p + 2);
+        p += 4;
+        if (p + l > cl) break;
+        if (t == 0x10 && l == 1) return chv[p];
+        p += l;
+    }
+    return 0;
+}
+
+static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
+                              int band)
 {
     /* 6 GHz: hostapd needs an operating class so it selects the 6 GHz mode
      * instead of 2.4/5 GHz (the channel numbers overlap).  Widths and
@@ -262,6 +276,14 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
                 ccfi80(freq) / 5 - 1000);
     } else {
         fprintf(f, "vht_oper_chwidth=0\n");
+    }
+    /* Opt-in HE20/40/80 (40/80 only on 5180, ht40+ and VHT already above).
+     * hostapd derives the operating class from hw_mode/channel. HE80 needs
+     * the same centre index as VHT80 (ch42 for 5210). */
+    if (he20_hostapd_wanted(freq, wcode, band) && width == (wcode == 1 ? 20 : wcode == 2 ? 40 : 80)) {
+        fprintf(f, "ieee80211ax=1\nhe_oper_chwidth=%d\n", width == 80);
+        if (width == 80)
+            fprintf(f, "he_oper_centr_freq_seg0_idx=%u\n", ccfi80(freq) / 5 - 1000);
     }
 }
 
@@ -541,6 +563,7 @@ static int vap_wait_ap_enabled(const char *logf, int ms)
 
 static int  vap_phy_apply(int phy, const struct cfg *c);
 static void vap_phy_stop(int phy);
+static pid_t vap_phy_pid(int phy);
 static pid_t vap_phy_pid_for_ifname(const char *ifname);
 
 /* True when the pid file points at a live hostapd **that we started**.
@@ -887,24 +910,44 @@ static int vap_refresh_ifindex(int port, uint8_t mac[6], int *changed)
     return idx;
 }
 
-/* Called from the 0x6016 handler.  Resolves the netdev, registers the port,
- * journals the request and (only when the ownership table says ours) starts
- * hostapd.  netifd-owned names are read-only. */
-static void vap_provision(int port, const uint8_t *body, uint16_t len,
+static pid_t vap_wide_start_ready(int port, const struct he5_wide *want, const struct cfg *c);
+
+/* Complete a wide START after ownership/netdev resolution. Keep the actual
+ * apply result in the ACK decision even if an earlier generation is ready. */
+static int vap_finish_wide_start(int port, const uint8_t *body, uint16_t len,
+                                  const struct cfg *c, struct vap *vp, int ifindex,
+                                  const struct he5_wide *want,
+                                  int (*apply)(int, const struct cfg *),
+                                  pid_t (*verify)(int, const struct he5_wide *, const struct cfg *))
+{
+    int applied = own_note_start(c, port, body, len, vp, ifindex, 1, apply);
+    vp->hostapd_pid = applied ? verify(port, want, c) : 0;
+    vp->hostapd_started = vp->ap_started = vp->hostapd_pid > 0;
+    return vp->ap_started;
+}
+
+/* Resolves the netdev, journals the request and may start owned hostapd.
+ * Only experimental wide START uses the return value for its ACK. */
+static int vap_provision(int port, const uint8_t *body, uint16_t len,
                           const struct cfg *c)
 {
     /* Hard gate: when netifd (legacy UCI or any other owner) owns the
      * BSSes we must never create, start or touch one, even if the
      * manager asks.  This is the read-only contract. */
-    if (wl_legacy()) return;
+    if (wl_legacy()) return 0;
     int phy = (port >> 8) & 0xff;
     int vapid = port & 0xff;
-    vap_set_regdomain();
+    struct he5_wide want;
+    int wide = he5_wide_request(body, len, &want);
+    if (!wide) vap_set_regdomain();
     if (phy >= MAX_RADIOS || vapid > 15) {
         fprintf(stderr, "vap: 0x6016 for invalid port 0x%04x, ignored\n", port);
         fflush(stderr);
-        return;
+        return 0;
     }
+    if (wide && (!c->vap_auto || (!c->ext_ctrl_dir && !c->ext_auth_dir) ||
+                 mlme_owns_port(port) || vap_phy_pid(phy) > 0))
+        return 0;
     struct vap *vp = &g_vap[phy % MAX_RADIOS][vapid];
     const uint8_t *ie = NULL;
     uint16_t il = 0;
@@ -923,7 +966,7 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
         if (sf >= 2000 && sf <= 7125) {
             struct vap *sv = &g_vap[phy % MAX_RADIOS][vapid];
             sv->freq = sf;
-            vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
+            if (!wide) vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
         }
     }
 
@@ -936,8 +979,8 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
         printf("vap: port 0x%04x has no AP netdev (ownership: %s)\n", port,
                managed ? "ours" : "netifd/foreign/forced-legacy");
         fflush(stdout);
-        own_note_start(c, port, body, len, vp, 0, 0);
-        return;
+        if (!wide) own_note_start(c, port, body, len, vp, 0, 0, NULL);
+        return 0;
     }
     vp->used = 1;
     vp->rid = phy;
@@ -963,8 +1006,8 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
         printf("vap: %s is not capagent-owned (netifd/foreign/forced-legacy), "
                "no hostapd\n", ifname);
         fflush(stdout);
-        own_note_start(c, port, body, len, vp, ifindex, 0);
-        return;
+        if (!wide) own_note_start(c, port, body, len, vp, ifindex, 0, NULL);
+        return 0;
     }
 
     /* W36: this VAP runs its MLME in-process; never spawn hostapd for it. */
@@ -972,18 +1015,22 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
         int mr = mlme_vap_start(phy, vapid, ifindex, ifname, body, len, c);
         if (mr < 0)
             fprintf(stderr, "vap: %s in-CAP MLME failed (%d)\n", ifname, mr);
-        own_note_start(c, port, body, len, vp, ifindex, 0);
-        return;
+        own_note_start(c, port, body, len, vp, ifindex, 0, 0);
+        return 0;
     }
 
     /* Let own_note_start decide: an identical repeated 0x6016 is ignored, a
      * changed profile restarts the single daemon in place, and a missing one
      * is started.  It enforces the one-hostapd rule and the bounded retry
      * budget, so a manager that re-sends 0x6016 cannot stack daemons. */
-    own_note_start(c, port, body, len, vp, ifindex, 1);
+    if (wide)
+        return vap_finish_wide_start(port, body, len, c, vp, ifindex, &want,
+                                     vap_phy_apply, vap_wide_start_ready);
+    own_note_start(c, port, body, len, vp, ifindex, 1, NULL);
     vp->hostapd_pid = vap_hostapd_pid(ifname);
     vp->hostapd_started = vp->hostapd_pid > 0;
     if (vp->hostapd_started) vp->ap_started = 1;
+    return 0;
 }
 
 /* 0x600c destroy.  Always ack, always release our bookkeeping (the vapid

@@ -216,8 +216,53 @@ static int nl_set_txpower(int ifindex, int dbm)
     return nl_send_ack(g_nl_cmd_fd, &m);
 }
 
-/* Current nl80211 iftype of a netdev (AP_VLAN detection for the bridge). */
-static int nl_get_iftype(int ifindex){
+struct nl_ap_channel { uint32_t freq, width, centre; };
+
+/* For a wide START, require a complete kernel AP chandef on the exact
+ * interface and physical radio. A configured hostapd width is not enough. */
+static int nl_ap_channel_from_reply(const struct nlmsghdr *h, uint32_t ifindex,
+                                    uint32_t wiphy, struct nl_ap_channel *out)
+{
+    if (h->nlmsg_type != g_nl_family || h->nlmsg_len < NLMSG_LENGTH(GENL_HDRLEN))
+        return -1;
+    const struct genlmsghdr *g = NLMSG_DATA(h);
+    if (g->cmd != NL80211_CMD_NEW_INTERFACE) return -1;
+    static const unsigned attrs[] = {NL80211_ATTR_IFINDEX, NL80211_ATTR_WIPHY,
+        NL80211_ATTR_IFTYPE, NL80211_ATTR_WIPHY_FREQ, NL80211_ATTR_CHANNEL_WIDTH,
+        NL80211_ATTR_CENTER_FREQ1};
+    uint32_t vals[sizeof(attrs) / sizeof(attrs[0])];
+    unsigned seen = 0;
+    size_t rem = h->nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
+    const uint8_t *p = (const uint8_t *)g + GENL_HDRLEN;
+    while (rem) {
+        if (rem < NLA_HDRLEN) return -1;
+        const struct nlattr *a = (const struct nlattr *)p;
+        if (a->nla_len < NLA_HDRLEN || (size_t)NLA_ALIGN(a->nla_len) > rem) return -1;
+        unsigned type = a->nla_type & NLA_TYPE_MASK;
+        for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+            if (type != attrs[i]) continue;
+            unsigned bit = 1u << i;
+            if ((seen & bit) || a->nla_len != NLA_HDRLEN + sizeof(uint32_t)) return -1;
+            seen |= bit;
+            memcpy(&vals[i], p + NLA_HDRLEN, sizeof(vals[i]));
+        }
+        if (type == NL80211_ATTR_CENTER_FREQ2) {
+            uint32_t second;
+            if (a->nla_len != NLA_HDRLEN + sizeof(second)) return -1;
+            memcpy(&second, p + NLA_HDRLEN, sizeof(second));
+            if (second) return -1;
+        }
+        rem -= NLA_ALIGN(a->nla_len);
+        p += NLA_ALIGN(a->nla_len);
+    }
+    if (seen != 0x3f || vals[0] != ifindex || vals[1] != wiphy ||
+        vals[2] != NL80211_IFTYPE_AP) return -1;
+    *out = (struct nl_ap_channel){vals[3], vals[4], vals[5]};
+    return NL80211_IFTYPE_AP;
+}
+
+static int nl_get_iface(int ifindex, int wiphy, struct nl_ap_channel *chan)
+{
     if (ifindex <= 0 || nl_cmd_open() != 0) return -1;
     struct nl_buf m;
     struct sockaddr_nl sa;
@@ -234,12 +279,21 @@ static int nl_get_iftype(int ifindex){
         struct pollfd pfd = { .fd = g_nl_cmd_fd, .events = POLLIN,
                               .revents = 0 };
         if (poll(&pfd, 1, 1000) <= 0) return -1;
-        int n = recv(g_nl_cmd_fd, rbuf, sizeof(rbuf), 0);
+        int n;
+        if (chan) {
+            struct sockaddr_nl src = {0};
+            socklen_t sl = sizeof(src);
+            n = recvfrom(g_nl_cmd_fd, rbuf, sizeof(rbuf), MSG_TRUNC,
+                         (struct sockaddr *)&src, &sl);
+            if (n > (int)sizeof(rbuf) || sl != sizeof(src) ||
+                src.nl_family != AF_NETLINK || src.nl_pid != 0) return -1;
+        } else n = recv(g_nl_cmd_fd, rbuf, sizeof(rbuf), 0);
         if (n <= 0) return -1;
         for (struct nlmsghdr *nlh = (struct nlmsghdr *)rbuf; NLMSG_OK(nlh, n);
              nlh = NLMSG_NEXT(nlh, n)) {
             if (nlh->nlmsg_seq != m.nlh->nlmsg_seq) continue;
             if (nlh->nlmsg_type == NLMSG_ERROR) return -1;
+            if (chan) return nl_ap_channel_from_reply(nlh, ifindex, wiphy, chan);
             int alen = nlh->nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN);
             struct nlattr *at = (struct nlattr *)((uint8_t *)NLMSG_DATA(nlh) +
                                                   GENL_HDRLEN);
@@ -252,7 +306,14 @@ static int nl_get_iftype(int ifindex){
                     return (int)*(uint32_t *)((uint8_t *)x + NLA_HDRLEN);
             }
         }
+        if (chan) return -1;
     }
+}
+
+/* Current nl80211 iftype of a netdev (AP_VLAN detection for the bridge). */
+static int nl_get_iftype(int ifindex)
+{
+    return nl_get_iface(ifindex, 0, NULL);
 }
 
 /* Supported cipher suites of a wiphy, from NL80211_CMD_GET_WIPHY

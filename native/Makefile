@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -181,6 +181,15 @@ sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
 	        timeout 20 ../test_sigterm reload "$$init" $$event || exit; done; \
 	    timeout 20 ../test_sigterm init-restart "$$init" || exit; done
 	cd $(W53_TEST_DIR)/stop && timeout 20 ../test_sigterm init-stop "$(CURDIR)/../openwrt/capagent/files/capagent.init"
+
+# Offline HE20 test uses the complete production translation unit on HOSTCC.
+.PHONY: m1-he20-test
+m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_m1_he20 \
+	    tests/test_m1_he20.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	$(W53_TEST_DIR)/test_m1_he20
 
 clean:
 	rm -f capagent-mipsel

@@ -51,6 +51,142 @@ static void cap_reset_session(void)
     vapid_gc();                  /* keep MAC->vapid while the netdev lives */
 }
 
+/* START-time re-check of one channel: same inventory/iw/regulatory sources
+ * as discovery, evaluated for the phy the START addresses. */
+static int he20_start_allowed(int port, uint32_t freq, int wcode, uint32_t ctr)
+{
+    struct phy_bands pb;
+    read_phy_bands(port >> 8, &pb);
+    unsigned m = he20_discovery_mask(port >> 8, &pb);
+    /* HE40/HE80 only on primary 5180: width code 2 = 5180+5200 centre 5190,
+     * 3 = 5180..5240 centre 5210; every 20 MHz member must be allowed. */
+    if (wcode == 2 || wcode == 3) {
+        unsigned need = wcode == 2 ? HE5_W40 : HE5_W80;
+        return freq == HE20_FIRST && ctr == (wcode == 2 ? 5190u : 5210u) &&
+               (m & need);
+    }
+    for (unsigned i = 0; i < HE20_COUNT; i++)
+        if (freq == HE20_FREQ(i)) return wcode == 1 && ((m >> i) & 1);
+    return 0;
+}
+
+/* M2: only one exact 5 GHz AX START is accepted: single row, 20 MHz on a
+ * channel the current PHY+regulatory check still allows (5180-5240), or
+ * HE40/HE80 on primary 5180 with the 802.11ax centre (5190/5210) in 0x0d
+ * and every member 20 MHz channel allowed. Every
+ * other 5 GHz AX START stays refused so it cannot become a VHT BSS or be
+ * acknowledged as success. 0x04 also denotes 6 GHz HE and must remain
+ * available there. Inspect every channel record, not just the first, and
+ * fail closed on truncated channel TLVs even before a band is known. */
+static int cap_start_blocks_ax5(const uint8_t *body, size_t len, int port)
+{
+    int rows = 0;
+    int wide = he5_wide_request(body, len, NULL);
+    for (size_t p = 0; len - p >= 4;) {   /* total 0x0a rows first */
+        uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
+        p += 4;
+        if (cl > len - p) break;
+        if (id == 0x0a) rows++;
+        p += cl;
+    }
+    size_t p = 0;
+    for (; len - p >= 4;) {
+        uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
+        p += 4;
+        if (cl > len - p) return wide || id == 0x0a;
+        size_t end = p + cl;
+        if (id == 0x0a) {
+            int ax = 0, bands = 0, band_ok = 0, freqs = 0, six = 0;
+            int widths = 0, wc = -1, ctrs = 0, ctr_ok = 0, ctr2 = 0;
+            uint32_t f5 = 0, ctr = 0;
+            for (size_t q = p; q < end;) {
+                if (end - q < 4) return 1;
+                uint16_t t = rd16(body + q), l = rd16(body + q + 2);
+                q += 4;
+                if (l > end - q) return 1;
+                if (t == 0x10) {
+                    if (!l) return 1; /* cannot distinguish bands */
+                    bands++;
+                    band_ok = l == 1;
+                    if (body[q] == 0x04) ax = 1;
+                }
+                if (t == 0x0b) {
+                    freqs++;
+                    if (l == 4) {
+                        uint32_t f = rd32(body + q);
+                        six = f >= 5925 && f <= 7125;
+                        f5 = f;
+                    }
+                }
+                if (t == 0x0c) {
+                    widths++;
+                    wc = l == 1 ? body[q] : -1;
+                }
+                if (t == 0x0d) {
+                    ctrs++;
+                    ctr_ok = l == 4;
+                    if (ctr_ok) ctr = rd32(body + q);
+                }
+                if (t == 0x0e) ctr2++;
+                q += l;
+            }
+            if (ax && (freqs != 1 || !six) &&
+                !(rows == 1 && freqs == 1 && widths == 1 &&
+                  (wc == 1 ? (!ctrs || (ctrs == 1 && ctr_ok && ctr == f5)) :
+                             (ctrs == 1 && ctr_ok && !ctr2 && bands == 1 && band_ok)) &&
+                  he20_start_allowed(port, f5, wc, ctr)))
+                return 1;
+        }
+        p = end;
+    }
+    return wide && p != len;
+}
+
+static void cap_handle_start(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
+                             uint16_t port, const uint8_t *body, uint16_t len,
+                             const struct cfg *c,
+                             int (*provision)(int, const uint8_t *, uint16_t,
+                                               const struct cfg *),
+                             void (*reply)(mbedtls_ssl_context *, uint16_t,
+                                           const uint8_t *, const uint8_t *,
+                                           uint16_t))
+{
+    int wide = he5_wide_request(body, len, NULL);
+    if (wide && len > OWN_START_MAX) {
+        fprintf(stderr, "RX 0x6016 port=0x%04x: oversized wide START refused\n", port);
+        return;
+    }
+    if (!wide && vap_phy_has_live_wide(port >> 8)) {
+        fprintf(stderr, "RX 0x6016 port=0x%04x: live wide generation; cold transition required\n", port);
+        return;
+    }
+    dump_raw("start", TYPE_START, port, body, len);
+    int enabled = he20_discovery_enabled();
+    if ((wide && !enabled) || (enabled && cap_start_blocks_ax5(body, len, port))) {
+        fprintf(stderr, "RX 0x6016 port=0x%04x: 5 GHz AX or invalid channel record refused\n",
+                port);
+        return;
+    }
+    const uint8_t *cv = NULL; uint16_t cl = 0;
+    int has_chan = find_el(body, len, 0x0a, &cv, &cl) && cl;
+    if (has_chan && !wide)
+        vchan_from_tlv(port, cv, cl);
+    printf("RX 0x6016 start port=0x%04x len=%u%s\n", port, len,
+           wide ? " (requires verified BSS)" : " -> ack 0xE016");
+    fflush(stdout);
+    if (c->mgmt_relay || c->mgmt_source) {
+        const uint8_t *iv = NULL; uint16_t il = 0;
+        if (find_el(body, len, 0x48, &iv, &il) && il == 4)
+            mgmt_vap_add((int)rd32(iv));
+    }
+    if (provision(port, body, len, c) <= 0 && wide) {
+        fprintf(stderr, "RX 0x6016 port=0x%04x: wide BSS not verified; no ACK\n", port);
+        return;
+    }
+    if (has_chan && wide) vchan_from_tlv(port, cv, cl);
+    reply(ssl, TYPE_START_RESP, hdr, NULL, 0);
+}
+
 static int run_once(struct cfg *c)
 {
     mbedtls_net_context fd;
@@ -538,19 +674,8 @@ static int run_once(struct cfg *c)
             printf("RX 0x201b from manager (ignored)\n");
             fflush(stdout);
         } else if (type == TYPE_START) {   /* ActAp start/config push (SSID/RSN/chan) */
-            dump_raw("start", type, port, body, len);
-            const uint8_t *cv = NULL; uint16_t cl = 0;
-            if (find_el(body, len, 0x0a, &cv, &cl) && cl)
-                vchan_from_tlv(port, cv, cl);
-            printf("RX 0x6016 start port=0x%04x len=%u -> ack 0xE016\n", port, len);
-            fflush(stdout);
-            if (c->mgmt_relay || c->mgmt_source) {
-                const uint8_t *iv = NULL; uint16_t il = 0;
-                if (find_el(body, len, 0x48, &iv, &il) && il == 4)
-                    mgmt_vap_add((int)rd32(iv));
-            }
-            vap_provision(port, body, len, c);
-            send_hdr_msg(&ssl, TYPE_START_RESP, hdr + 2, NULL, 0);
+            cap_handle_start(&ssl, hdr + 2, port, body, len, c,
+                             vap_provision, send_hdr_msg);
         } else if (type == TYPE_ECHO) {
             const uint8_t *k = NULL, *iv = NULL;
             uint16_t kl = 0, il = 0;

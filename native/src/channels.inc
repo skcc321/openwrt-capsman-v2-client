@@ -46,15 +46,22 @@ static uint32_t c40_for(uint32_t f)
     return (((ch - 36) % 8) < 4) ? f + 10 : f - 10;
 }
 
+/* Reserve the optional AX rows and CREATEVAP trailer before filling the
+ * legacy list, so a full inventory cannot drop a width set in NEWPHY. */
+#define CREATEVAP_SUFFIX_MAX (8 + 4 + PHY_MAX_FREQ * 4)
+#define HE5_TLVS_MAX (HE20_COUNT * 22 + 2 * 30)
+
 static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
 {
     struct phy_bands pb;
     read_phy_bands(phy, &pb);
+    unsigned he20 = he20_discovery_mask(phy, &pb);
+    size_t legacy_limit = he20 ? BODY_MAX - CREATEVAP_SUFFIX_MAX - HE5_TLVS_MAX : BODY_MAX;
     for (int i = 0; i < pb.nfreq; i++) {
         uint32_t f = pb.freq[i];
         /* A frequency now emits at most six descriptors (20/40/80/160/320
          * plus opt-in 80+80); 48 bytes covers each one. */
-        if (n + 6 * 48 > BODY_MAX) break;
+        if (n + 6 * 48 > legacy_limit) break;
         if (f < 3000) {                                   /* 2.4 GHz */
             n = add_chan_desc(b, n, f, 1, 0x81, f);       /* g  20 */
             n = add_chan_desc(b, n, f, 1, 0x82, f);       /* n  20 */
@@ -109,6 +116,14 @@ static size_t add_channel_tlvs(uint8_t *b, size_t n, int phy)
                 n = add_chan_desc(b, n, f, 6, b6, c320_6g(f));
         }
     }
+    /* Append AX rows without reordering any legacy descriptors. */
+    for (unsigned i = 0; i < HE20_COUNT; i++)
+        if ((he20 & (1u << i)) && n <= BODY_MAX - CREATEVAP_SUFFIX_MAX - 22)
+            n = add_chan_desc(b, n, HE20_FREQ(i), 1, 0x04, HE20_FREQ(i));
+    if ((he20 & HE5_W40) && n <= BODY_MAX - CREATEVAP_SUFFIX_MAX - 30)
+        n = add_chan_desc(b, n, HE20_FIRST, 2, 0x04, c40_for(HE20_FIRST));
+    if ((he20 & HE5_W80) && n <= BODY_MAX - CREATEVAP_SUFFIX_MAX - 30)
+        n = add_chan_desc(b, n, HE20_FIRST, 3, 0x04, ccfi80(HE20_FIRST));
     return n;
 }
 

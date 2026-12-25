@@ -105,6 +105,9 @@ start_instance() {
 	[ -n "$envtag" ] && envs="CAPAGENT_RUN_TAG=$envtag"
 	[ "${LOCAL_OWE:-}" = no ] && envs="$envs CAPAGENT_LOCAL_OWE=0"
 	[ "${KEEP_SEC:-no}" = yes ] && envs="$envs CAPAGENT_KEEP_SEC=1"
+	# Opt-in: advertise 5 GHz HE (5ghz-ax) channels when the PHY and the
+	# regulatory rules allow them.  Only the value "indoor" is accepted.
+	[ "${HE5GHZ:-}" = indoor ] && envs="$envs CAPAGENT_HE20_5GHZ=indoor"
 	[ -n "$envs" ] && procd_set_param env $envs
 	# Let procd detect a changed executable when apk re-registers the instance.
 	procd_set_param file "$PROG"

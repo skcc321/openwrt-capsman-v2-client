@@ -67,4 +67,11 @@ printf '%s\n' "$prerm" | grep 'capagent-uci-cleanup' | grep -q 'IPKG_INSTROOT' |
 	echo "FAIL prerm does not call capagent-uci-cleanup behind the upgrade and IPKG_INSTROOT guards"
 	fail=1
 }
+# HE5GHZ=indoor in capagent.conf is the only way to reach the opt-in 5 GHz
+# HE channel advertisement (CAPAGENT_HE20_5GHZ); the init script must pass
+# exactly that value and nothing else through to the agent.
+grep -q 'HE5GHZ:-}" = indoor.*CAPAGENT_HE20_5GHZ=indoor' "$root/openwrt/capagent/files/capagent.init" || {
+	echo "FAIL init does not map HE5GHZ=indoor to CAPAGENT_HE20_5GHZ=indoor"
+	fail=1
+}
 exit $fail

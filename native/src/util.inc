@@ -491,6 +491,7 @@ struct phy_bands {
 static void iface_chan(const char *ifn, unsigned *freq, unsigned *width);
 
 #include "iw_freq.inc"
+#include "he20.inc"
 
 /* Default 6 GHz wire id: 0x04 is what RouterOS labels 6ghz-ax and what the
  * 0xD00B channel descriptor must carry for a 6ghz-ax profile; 0x06 is
@@ -649,6 +650,8 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
             if (pb.freq[i] >= 4900 && pb.freq[i] < 5925) have5 = 1;
             if (pb.freq[i] >= 5925) have6 = 1;
         }
+        int discovery = !have6 && he20_discovery_enabled();
+        unsigned he20 = discovery ? he20_discovery_mask(phy, &pb) : 0;
         for (int i = 0; i < pb.nband && nid < (int)sizeof(ids); i++) {
             int dup = 0;
             for (int k = 0; k < nid; k++)
@@ -660,7 +663,8 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
          * 6 GHz HE radio (whose pb.band[] entry is already 0x04): the
          * dedupe above turns that into one id, and without this line the
          * 5 GHz HE band would be missing entirely on a tri-band HE wiphy. */
-        if (have5 && pc.has_he && !have_ax && nid < (int)sizeof(ids))
+        if (have5 && (discovery ? he20 != 0 : pc.has_he) &&
+            !have_ax && nid < (int)sizeof(ids))
             ids[nid++] = 0x04;
         if (!no_eht && pc.has_eht) {
             if (have5) {
@@ -680,6 +684,9 @@ static void build_newphy(uint8_t *b, const uint8_t mac[6], int phy, size_t *out)
             if (ids[i] == 0x82 || ids[i] == 0x03) bd[4] = 0x03;
             if (ids[i] == 0x03 || ids[i] == 0x06 || ids[i] == 0x04)
                 bd[4] = 0x07;
+            if (ids[i] == 0x04 && discovery)   /* 20, +40, +80 as advertised */
+                bd[4] = 0x01 | ((he20 & HE5_W40) ? 0x02 : 0) |
+                        ((he20 & HE5_W80) ? 0x04 : 0);
             n += put_el(b+n, 0x4d, bd, 5);
         }
     }
