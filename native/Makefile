@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test inval6017-test scoped-retire-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -166,6 +166,14 @@ cloexec-test: tests/test_cloexec.c $(SRCS) $(HDRS)
 	    tests/test_cloexec.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	$(W53_TEST_DIR)/test_cloexec
 
+scoped-retire-test: tests/test_scoped_retire.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)/scoped/run $(W53_TEST_DIR)/scoped/tmp
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' -DVAP_CONF_DIR='"tmp"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_scoped_retire \
+	    tests/test_scoped_retire.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	cd $(W53_TEST_DIR)/scoped && timeout 60 ../test_scoped_retire
+
 # Linux-host regression using real child processes and Unix datagrams.
 .PHONY: sigterm-test
 sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
@@ -191,8 +199,15 @@ m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
 	    tests/test_m1_he20.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	$(W53_TEST_DIR)/test_m1_he20
 
+# Pure host test: which VAP a manager 0x6017 names (header port); no radio or manager.
+inval6017-test: tests/test_inval6017.c src/inval6017.inc
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -o $(W53_TEST_DIR)/test_inval6017 \
+	    tests/test_inval6017.c
+	$(W53_TEST_DIR)/test_inval6017
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test
+.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test inval6017-test scoped-retire-test

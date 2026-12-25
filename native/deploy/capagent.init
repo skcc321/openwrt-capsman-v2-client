@@ -60,6 +60,8 @@ start_service() {
 	[ -n "${WIRELESS_OWNER:-}" ] && set -- "$@" --wireless-owner "${WIRELESS_OWNER}"
 	[ -n "${VAP_STATE:-}" ] && set -- "$@" --vap-state "${VAP_STATE}"
 	[ "${VAP_TEARDOWN:-yes}" = no ] && set -- "$@" --no-vap-teardown
+	[ "${SCOPED_RETIRE:-no}" = yes ] && set -- "$@" --scoped-retire
+	[ "${PER_VAP_ALL_BANDS:-no}" = yes ] && set -- "$@" --per-vap-all-bands
 	[ "${DATAPATH_BRIDGE:-no}" = yes ] && set -- "$@" --datapath-bridge
 	[ -n "${BCAST:-}" ] && set -- "$@" --bcast "${BCAST}"
 	[ -n "${VAP_MTU:-}" ] && set -- "$@" --vap-mtu "${VAP_MTU}"
