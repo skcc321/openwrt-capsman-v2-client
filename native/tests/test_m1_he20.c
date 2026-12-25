@@ -915,6 +915,38 @@ static int cc_reg_fake(const char *cc)
     return 0;
 }
 
+static int cc_reg_fail(const char *cc)
+{
+    return -EPERM;
+}
+
+/* stderr of one 0x6016 START for `freq` through the production vap_provision() */
+static const char *start_log(uint32_t freq)
+{
+    static char log[1024];
+    uint8_t sub[32], w = 1, band = 3, body[64], v[4];
+    put32(v, freq);
+    size_t sn = put_el(sub, 0x0b, v, 4);
+    sn += put_el(sub + sn, 0x0c, &w, 1);
+    sn += put_el(sub + sn, 0x10, &band, 1);
+    size_t n = put_el(body, 0x0a, sub, sn);
+    struct cfg c = { .vap_auto = 1 };
+    char tmpl[] = "/tmp/m1-err-XXXXXX";
+    int fd = mkstemp(tmpl), saved = dup(2);
+    assert(fd >= 0 && saved >= 0);
+    fflush(stderr);
+    assert(dup2(fd, 2) >= 0);
+    vap_provision(0x0001, body, (uint16_t)n, &c);
+    fflush(stderr);
+    assert(dup2(saved, 2) >= 0);
+    close(saved);
+    memset(log, 0, sizeof(log));
+    assert(pread(fd, log, sizeof(log) - 1, 0) >= 0);
+    close(fd);
+    unlink(tmpl);
+    return log;
+}
+
 static void manager_country_test(void)
 {
     uint8_t b[64], v[4];
@@ -947,57 +979,23 @@ static void manager_country_test(void)
     assert(cc_note_provision(0, b, (uint16_t)bn) == CC_NOTE_UNKNOWN);
     assert(!setenv("M1_CC", "GR", 1));
     assert(!newphy_ax_mask());
-    /* a START at 5 GHz without any country is refused before the netdev is resolved,
+    /* a START at 5/6 GHz without any country is refused before the netdev is resolved,
      * 2.4 GHz is not */
-    static const struct { uint32_t freq; int refused; } st[] = {{5745, 1}, {5955, 1}, {2412, 0}};
     memset(&g_cc, 0, sizeof(g_cc));
     g_vap_country = NULL;
-    struct cfg c = { .vap_auto = 1 };
-    for (size_t i = 0; i < 3; i++) {
-        uint8_t sub[32], w = 1, band = 3, body[64];
-        put32(v, st[i].freq);
-        size_t sn = put_el(sub, 0x0b, v, 4);
-        sn += put_el(sub + sn, 0x0c, &w, 1);
-        sn += put_el(sub + sn, 0x10, &band, 1);
-        size_t n = put_el(body, 0x0a, sub, sn);
-        char tmpl[] = "/tmp/m1-err-XXXXXX";
-        int fd = mkstemp(tmpl), saved = dup(2);
-        assert(fd >= 0 && saved >= 0);
-        fflush(stderr);
-        assert(dup2(fd, 2) >= 0);
-        vap_provision(0x0001, body, (uint16_t)n, &c);
-        fflush(stderr);
-        assert(dup2(saved, 2) >= 0);
-        close(saved);
-        char log[512] = "";
-        assert(pread(fd, log, sizeof(log) - 1, 0) >= 0);
-        close(fd);
-        unlink(tmpl);
-        assert(!!strstr(log, "no regulatory country") == st[i].refused);
-    }
+    assert(strstr(start_log(5745), "no regulatory country"));
+    assert(strstr(start_log(5955), "no regulatory country"));
+    assert(!strstr(start_log(2412), "refused"));
     /* the same 5 GHz START passes the country gate once a local value exists (offline fallback) */
     g_vap_country = "UA";
-    {
-        uint8_t sub[32], w = 1, band = 3, body[64];
-        put32(v, 5745);
-        size_t sn = put_el(sub, 0x0b, v, 4);
-        sn += put_el(sub + sn, 0x0c, &w, 1);
-        sn += put_el(sub + sn, 0x10, &band, 1);
-        size_t n = put_el(body, 0x0a, sub, sn);
-        char tmpl[] = "/tmp/m1-err-XXXXXX";
-        int fd = mkstemp(tmpl), saved = dup(2);
-        fflush(stderr);
-        assert(dup2(fd, 2) >= 0);
-        vap_provision(0x0001, body, (uint16_t)n, &c);
-        fflush(stderr);
-        assert(dup2(saved, 2) >= 0);
-        close(saved);
-        char log[512] = "";
-        assert(pread(fd, log, sizeof(log) - 1, 0) >= 0);
-        close(fd);
-        unlink(tmpl);
-        assert(!strstr(log, "no regulatory country"));
-    }
+    g_cc_applied[0] = 0;
+    assert(!strstr(start_log(5745), "refused"));
+    /* a country is known but the kernel request fails: 5 GHz is refused, 2.4 GHz is not */
+    cc_reg_send = cc_reg_fail;
+    g_cc_applied[0] = 0;
+    assert(strstr(start_log(5745), "regulatory domain request failed"));
+    assert(!strstr(start_log(2412), "refused"));
+    cc_reg_send = cc_reg_fake;
     memset(&g_cc, 0, sizeof(g_cc));
     g_vap_country = "GR";
     assert(!unsetenv("M1_CC"));

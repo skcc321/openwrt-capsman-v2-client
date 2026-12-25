@@ -375,6 +375,7 @@ static int run_once(struct cfg *c)
 
     /* The opt-in 5 GHz AX rows are gated on the regulatory domain: request
      * the configured country before the first NEWPHY reads it. */
+    cc_status_write();
     he20_prepare_country();
     if (g_stopping) goto out;
     for (int phy = 0; phy < c->nradios; phy++) {
@@ -575,9 +576,13 @@ static int run_once(struct cfg *c)
             }
             printf("RX 0x500b phy=%d vap=%d a2=%d len=%d\n", phy, vap, a2, len);
             fflush(stdout);
-            /* The profile's country (TLV 0x4a) decides the regulatory domain; apply it
-             * before the CreateVap answer and the later START read the regdomain. */
-            if (cc_note_provision(phy, body, len) == CC_NOTE_OK && he20_discovery_enabled())
+            /* The profile's country (TLV 0x4a) decides the regulatory domain; request it
+             * before the CreateVap answer and the later START read the regdomain.  Not
+             * while netifd owns the BSSes (read-only contract).  With the HE opt-in wait
+             * once for a new request to show in `iw reg get`. */
+            int cc_req = 0;
+            if (cc_handle_provision(phy, c->nradios, body, len, !wl_legacy(), &cc_req) ==
+                    CC_NOTE_OK && cc_req && he20_discovery_enabled())
                 he20_reg_wait(cc_global());
             if (phy >= 0 && phy < c->nradios)
                 createvap_response(&ssl, hdr + 2, phy, vap, c, body, len);

@@ -963,7 +963,7 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
     int vapid = port & 0xff;
     struct he5_wide want;
     int wide = vap_start_wide_rules(port, body, len, &want);
-    if (!wide) vap_set_regdomain(0);
+    int reg_rc = wide ? 0 : vap_set_regdomain(0);
     if (phy >= MAX_RADIOS || vapid > 15) {
         fprintf(stderr, "vap: 0x6016 for invalid port 0x%04x, ignored\n", port);
         fflush(stderr);
@@ -984,23 +984,30 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
      * chansel), so take the start value for both the VAP and the relay. */
     const uint8_t *scv = NULL, *sfv = NULL;
     uint16_t scl = 0, sfl = 0;
+    uint32_t sf = 0;
     if (find_el(body, len, 0x0a, &scv, &scl) &&
         find_el(scv, scl, 0x0b, &sfv, &sfl) && sfl == 4) {
-        uint32_t sf = rd32(sfv);
-        if (sf >= 2000 && sf <= 7125) {
-            struct vap *sv = &g_vap[phy % MAX_RADIOS][vapid];
-            sv->freq = sf;
-            if (!wide) vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
-        }
+        sf = rd32(sfv);
+        if (sf < 2000 || sf > 7125) sf = 0;
     }
 
-    /* Fail closed: 5/6 GHz needs a country (manager or local), see country.inc. */
-    if (cc_blocks_start(phy, vp->freq)) {
-        fprintf(stderr, "vap: 0x6016 port 0x%04x freq %u refused: no regulatory country for "
-                "radio%d (manager sent none or an unknown code, and no local COUNTRY)\n",
-                port, (unsigned)vp->freq, phy);
+    /* Fail closed: a 5/6 GHz START needs a country (manager or local), see country.inc.
+     * Decided on the channel this START names, else the VAP's last one, before any state
+     * changes.  The reply to the manager is unchanged by a refusal (as for every earlier
+     * refusal here). */
+    uint32_t gf = sf ? sf : vp->freq;
+    if (cc_blocks_start(phy, gf) || (reg_rc && gf >= 4900)) {
+        fprintf(stderr, "vap: 0x6016 port 0x%04x freq %u refused: %s\n", port,
+                (unsigned)gf, reg_rc && cc_for_radio(phy)
+                    ? "the regulatory domain request failed"
+                    : "no regulatory country for this radio (manager sent none or an "
+                      "unknown code, and no local COUNTRY)");
         fflush(stderr);
         return 0;
+    }
+    if (sf) {
+        vp->freq = sf;
+        if (!wide) vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
     }
 
     char ifname[32];

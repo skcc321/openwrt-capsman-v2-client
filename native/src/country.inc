@@ -8,7 +8,7 @@
  * Sources, in this order:
  *   1. the MANAGER: every 0x500b carries TLV 0x004a, a u32 big-endian ISO 3166-1
  *      NUMERIC code of the CAPsMAN profile's country (measured on RouterOS
- *      7.25.1: docs/regulatory-country-source.md).  It is decoded per radio
+ *      7.25.1: docs/REGULATORY-COUNTRY.md).  It is decoded per radio
  *      (profiles can differ and change at runtime) and wins over the local value.
  *      A code that is malformed or not in the table fails that radio CLOSED: the
  *      local value does not rescue it, because the owner chose central control and
@@ -20,12 +20,19 @@
  *      factory reset).  A manager value is kept in memory for the process
  *      lifetime; a restart is a cold start again.
  *   3. neither: no country.  5 GHz and 6 GHz START and the HE gate refuse.
- *      2.4 GHz is not gated.
+ *      2.4 GHz is not gated.  A START with no known channel at all is not
+ *      gated either (it only re-uses a channel the radio's master already got
+ *      through the gate).
  *
  * There is no built-in default country anywhere.  The kernel regdomain is one
- * global setting (a self-managed phy keeps its own), so the value programmed is
- * the most recently received manager value, else the local one; radios whose
- * manager values disagree are reported as a conflict in the status file. */
+ * global setting (a self-managed phy keeps its own), so the value requested is
+ * the most recently CHANGED manager value, else the local one; radios whose
+ * manager values disagree are reported as a conflict in the status file.  After
+ * an unknown manager code the local value is not requested globally either.
+ * What is requested is not what is in force: the kernel applies it
+ * asynchronously (the HE gate observes `iw reg get`; plain 5 GHz does not).
+ * Only new STARTs are gated: a BSS that already runs is not stopped when its
+ * radio's manager code later turns unknown. */
 
 #include "iso3166.inc"
 
@@ -45,8 +52,9 @@ struct cc_radio {
 
 static struct cc_radio g_cc[MAX_RADIOS];
 static unsigned g_cc_seq;
-static char g_cc_applied[3];                         /* last country requested OK */
+static char g_cc_applied[3];                         /* last country whose request was accepted */
 static int vap_reg_send(const char *cc);
+static const char *ap_tag(void);
 static int (*cc_reg_send)(const char *cc) = vap_reg_send;   /* tests replace it */
 static void cc_status_write(void);
 static int find_el(const uint8_t *b, size_t n, uint16_t id, const uint8_t **val, uint16_t *len);
@@ -99,25 +107,30 @@ static const char *cc_for_radio(int phy)
     return NULL;
 }
 
-/* The country for the kernel's global regdomain: the newest manager value, else the local one. */
+/* The country for the kernel's global regdomain: the most recently changed manager
+ * value; with none, the local one unless a manager code is unreadable (then none). */
 static const char *cc_global(void)
 {
-    int best = -1;
-    for (int i = 0; i < MAX_RADIOS; i++)
+    int best = -1, unknown = 0;
+    for (int i = 0; i < MAX_RADIOS; i++) {
+        if (g_cc[i].state == CC_STATE_UNKNOWN) unknown = 1;
         if (g_cc[i].state == CC_STATE_OK && (best < 0 || g_cc[i].seq > g_cc[best].seq))
             best = i;
-    return best >= 0 ? g_cc[best].cc : cc_local();
+    }
+    if (best >= 0) return g_cc[best].cc;
+    return unknown ? NULL : cc_local();
 }
 
 /* A START on 5 GHz or 6 GHz needs a known country (world 00 would not stop a channel the
- * site may not use); 2.4 GHz is left alone. */
+ * site may not use); 2.4 GHz and a START without any known channel are left alone. */
 static int cc_blocks_start(int phy, uint32_t freq)
 {
     return freq >= 4900 && !cc_for_radio(phy);
 }
 
 /* Request the global country once per value; a failed request is retried on the next call.
- * `early` only labels the log line (the request before the first NEWPHY). */
+ * `early` only labels the log line (the request before the first NEWPHY).  Returns 0 or
+ * the negative errno of the failed request (also when there is nothing to request). */
 static int vap_set_regdomain(int early)
 {
     const char *cc = cc_global();
@@ -132,7 +145,9 @@ static int vap_set_regdomain(int early)
     return rc;
 }
 
-/* Decode TLV 0x4a of one 0x500b.  A body without the TLV changes nothing. */
+/* Decode TLV 0x4a of one 0x500b into the radio's state.  Records and reports only; the
+ * caller decides whether the kernel may be asked (cc_handle_provision).  A body without
+ * the TLV changes nothing. */
 static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)
 {
     const uint8_t *v = NULL;
@@ -146,36 +161,61 @@ static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)
     if (a2) {
         r->state = CC_STATE_OK;
         snprintf(r->cc, sizeof(r->cc), "%s", a2);
-        r->seq = ++g_cc_seq;
     } else {
         r->state = CC_STATE_UNKNOWN;
         r->cc[0] = 0;
     }
+    /* Only a change moves the "newest" marker: a repeated 0x500b must not make two
+     * radios with different profiles flip the global domain on every message. */
     if (r->state != prev.state || r->num != prev.num) {
         const char *loc = cc_local();
+        if (a2) r->seq = ++g_cc_seq;
         if (a2 && loc && strcmp(loc, a2))
             printf("country: WARNING radio%d manager country %s (ISO %u) differs from the "
                    "local %s: the manager wins\n", phy, a2, r->num, loc);
         else if (a2)
             printf("country: radio%d manager country %s (ISO %u)\n", phy, a2, r->num);
         else
-            fprintf(stderr, "country: radio%d manager country code %u is %s: 5/6 GHz and "
-                    "HE stay off for this radio (fail closed)\n", phy, r->num,
+            fprintf(stderr, "country: radio%d manager country code %u is %s: new 5/6 GHz "
+                    "STARTs and HE stay refused for this radio (fail closed)\n", phy, r->num,
                     l == 4 ? "not an ISO 3166-1 code" : "not a 4-byte value");
         fflush(stdout);
         cc_status_write();
     }
-    if (a2) vap_set_regdomain(0);
     return a2 ? CC_NOTE_OK : CC_NOTE_UNKNOWN;
 }
 
-/* One small file saying which country each radio uses and why (tmpfs; read it with cat). */
+/* One 0x500b: record the radio's country and, when `may_apply`, request it from the kernel.
+ * `may_apply` is 0 while netifd owns the BSSes (read-only contract).  A radio the agent
+ * does not advertise (phy >= nradios) is ignored.  *requested = 1 when a new request was
+ * just accepted, so the caller can wait for it once instead of on every message. */
+static int cc_handle_provision(int phy, int nradios, const uint8_t *body, uint16_t len,
+                               int may_apply, int *requested)
+{
+    char before[3];
+    snprintf(before, sizeof(before), "%s", g_cc_applied);
+    if (requested) *requested = 0;
+    if (phy < 0 || phy >= nradios) return CC_NOTE_NONE;
+    int rc = cc_note_provision(phy, body, len);
+    if (rc == CC_NOTE_OK && may_apply) {
+        vap_set_regdomain(0);
+        if (requested) *requested = strcmp(before, g_cc_applied) != 0;
+    }
+    return rc;
+}
+
+/* One small file saying which country each radio uses and why (tmpfs; read it with cat).
+ * One file per instance (CAPAGENT_RUN_TAG), replaced atomically. */
 static void cc_status_write(void)
 {
-    FILE *f = fopen(CC_STATUS_FILE, "w");
+    char path[160], tmp[176];
+    const char *tag = ap_tag();
+    snprintf(path, sizeof(path), "%s%s%s", CC_STATUS_FILE, *tag ? "." : "", tag);
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    FILE *f = fopen(tmp, "w");
     if (!f) return;
     const char *loc = cc_local(), *glob = cc_global();
-    fprintf(f, "global=%s applied=%s\n", glob ? glob : "none",
+    fprintf(f, "global=%s requested=%s\n", glob ? glob : "none",
             g_cc_applied[0] ? g_cc_applied : "none");
     int conflict = 0;
     for (int i = 0; i < MAX_RADIOS; i++) {
@@ -197,6 +237,7 @@ static void cc_status_write(void)
     }
     if (conflict)
         fprintf(f, "conflict: radios carry different manager countries; the kernel "
-                "domain is global and follows the newest\n");
-    fclose(f);
+                "domain is global and follows the most recently changed one\n");
+    if (fclose(f) == 0) rename(tmp, path);
+    else unlink(tmp);
 }

@@ -2,7 +2,7 @@
  * value as fallback.  Offline: production country.inc and the production
  * vap_set_regdomain(); the nl80211 sender is replaced, nothing touches the
  * host regdomain.  The 0x500b bodies are SYNTHETIC: TLV layout and the 0x4a
- * values come from the measured CHR 7.25.1 table (docs/regulatory-country-source.md),
+ * values come from the measured CHR 7.25.1 table (docs/REGULATORY-COUNTRY.md),
  * the other TLVs are placeholders.  No capture is committed. */
 #define CC_STATUS_FILE "country-status.txt"
 #define main capagent_unused_main
@@ -51,7 +51,7 @@ static int note(int phy, uint32_t num)
 {
     uint8_t b[64];
     uint16_t n = body500b(b, 1, num, 4);
-    return cc_note_provision(phy, b, n);
+    return cc_handle_provision(phy, MAX_RADIOS, b, n, 1, NULL);
 }
 
 static int streq(const char *a, const char *b)
@@ -127,6 +127,8 @@ static void unknown_test(void)
     assert(note(0, 9999) == CC_NOTE_UNKNOWN);
     assert(!cc_for_radio(0) && streq(cc_source(0), "none"));
     assert(!sent_n);                   /* kernel domain untouched */
+    /* the local value must not be requested globally behind an unreadable manager code */
+    assert(!cc_global() && vap_set_regdomain(0) == 0 && !sent_n);
     assert(cc_blocks_start(0, 5180) && cc_blocks_start(0, 5955) && !cc_blocks_start(0, 2412));
     assert(strstr(status_text(), "radio0 manager=unknown(9999)"));
     /* a later valid value recovers the radio */
@@ -215,6 +217,51 @@ static void send_failure_test(void)
     puts("failed early request retries: PASS");
 }
 
+static void repeat_test(void)
+{
+    reset("UA");
+    note(0, 804);
+    note(1, 276);                               /* newest change: DE */
+    assert(sent_n == 2 && streq(cc_global(), "DE"));
+    note(0, 804);                               /* unchanged repeats of radio0 ... */
+    note(0, 804);
+    assert(sent_n == 2 && streq(cc_global(), "DE"));   /* ... do not flip the domain back */
+    puts("repeated 0x500b does not flap the global domain: PASS");
+}
+
+static void requested_flag_test(void)
+{
+    uint8_t b[64];
+    int req = -1;
+    uint16_t n;
+    reset("UA");
+    n = body500b(b, 1, 804, 4);
+    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 1);  /* new request */
+    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 0);  /* repeat */
+    n = body500b(b, 1, 428, 4);
+    assert(cc_handle_provision(0, 2, b, n, 1, &req) == CC_NOTE_OK && req == 1);  /* change */
+    n = body500b(b, 1, 9999, 4);
+    assert(cc_handle_provision(1, 2, b, n, 1, &req) == CC_NOTE_UNKNOWN && req == 0);
+    puts("one wait per new request: PASS");
+}
+
+static void legacy_and_range_test(void)
+{
+    uint8_t b[64];
+    uint16_t n = body500b(b, 1, 804, 4);
+    int req = -1;
+    reset(NULL);
+    /* netifd owns the BSSes: the value is recorded and reported, the kernel is not asked */
+    assert(cc_handle_provision(0, 2, b, n, 0, &req) == CC_NOTE_OK && req == 0);
+    assert(!sent_n && streq(cc_for_radio(0), "UA") && streq(cc_source(0), "manager"));
+    /* a radio the agent does not advertise is ignored */
+    reset(NULL);
+    assert(cc_handle_provision(3, 2, b, n, 1, &req) == CC_NOTE_NONE && !sent_n);
+    assert(!cc_for_radio(3) && !cc_for_radio(0));
+    assert(cc_handle_provision(-1, 2, b, n, 1, &req) == CC_NOTE_NONE);
+    puts("legacy mode records without requesting; unknown radio ignored: PASS");
+}
+
 int main(void)
 {
     table_test();
@@ -227,6 +274,9 @@ int main(void)
     no_source_test();
     fallback_test();
     send_failure_test();
+    repeat_test();
+    requested_flag_test();
+    legacy_and_range_test();
     unlink(CC_STATUS_FILE);
     puts("ALL country tests: PASS");
     return 0;
