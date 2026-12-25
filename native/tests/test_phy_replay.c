@@ -74,9 +74,9 @@ int main(void)
         e->ifindex = 65 + k;
         e->pid = (int)hp;
         e->bssid[0] = 0x24; e->bssid[5] = (uint8_t)(0x68 + k);
-        uint8_t body[16];
+        uint8_t body[32];   /* 0x08 (10 B) + 0x09 (up to 8 B) */
         size_t n = put_el(body, 0x08, e->bssid, 6);
-        n += put_el(body + n, 0x09, (const uint8_t *)"ab", (uint16_t)(1 + k));
+        n += put_el(body + n, 0x09, (const uint8_t *)"abcd", (uint16_t)(1 + k));
         memcpy(e->start, body, n);
         e->start_len = (uint16_t)n;
     }
