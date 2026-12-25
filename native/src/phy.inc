@@ -892,14 +892,14 @@ static int vap_phy_has_live_wide(int phy)
  * rules (verified ACK, rollback of a refused apply) and is launched by the
  * per-VAP wide apply under the master's chandef, with the same STATUS and
  * kernel proof. A START that carries any channel TLV (even a malformed one)
- * or that could become the master (vapid not above the
- * lowest row's) is not covered and stays under the cold-transition guard.
+ * or that could become the master (vapid not above the lowest row's) is not
+ * covered and stays under the cold-transition guard.
  * Fills *want with the master's descriptor. */
 static int vap_start_inherits_wide_master(int port, const uint8_t *body, uint16_t len,
                                           struct he5_wide *want)
 {
     size_t p = 0;
-    for (; len - p >= 4;) {
+    while (len - p >= 4) {
         uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
         p += 4;
         if (id == 0x0a || cl > len - p) return 0;
