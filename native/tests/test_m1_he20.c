@@ -446,6 +446,94 @@ static void mixed_start_test(void)
     puts("non-wide START preserved; mixed live/cached wide START refused: PASS");
 }
 
+/* A START with no 0x0a channel descriptor (what the CHR sends for every
+ * slave VAP) inherits the master's chandef: it can neither replace the
+ * radio's wide descriptor nor change the channel, so it may join a live wide
+ * generation, under the wide rules (ACK only when the BSS is verified).
+ * Anything that could differ stays refused. */
+static void slave_join_wide_test(void)
+{
+    uint8_t slave[32], narrow[64], wide[64], big[OWN_START_MAX + 8], bad[16];
+    uint8_t hdr[10] = {0};
+    struct cfg c = {.vap_auto = 1};
+    struct own_entry *m = &g_own[0];
+    size_t sn = put_el(slave, 0x03, (const uint8_t *)"s1", 2);
+    size_t nn = add_chan_desc(narrow, 0, 5180, 1, 3, 5180);
+    size_t wn = wide_row(wide, 5180, 3, 5210);
+    uint32_t freq;
+    *m = (struct own_entry){ .used = 1, .active = 1, .owner = OWN_CAPAGENT,
+        .port = 0, .ifname = "fixture-m", .wide_pid = getpid(), .wide_ifindex = 12 };
+    m->start_len = (uint16_t)wn;
+    memcpy(m->start, wide, wn);
+    assert(vap_phy_has_live_wide(0));
+    vchan_set(0, 5200, 1, 3);
+
+    /* higher vapid than the wide master: joins, ACK only on a verified BSS */
+    provisions = acks = 0;
+    cap_handle_start(NULL, hdr, 1, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(provisions == 1 && acks == 1);
+    assert(vchan_get(0, &freq, NULL, NULL) && freq == 5200);
+    provisions = acks = 0;
+    cap_handle_start(NULL, hdr, 1, slave, (uint16_t)sn, &c, no_rf, no_wire);
+    assert(provisions == 1 && acks == 0);   /* refused/unverified apply: no ACK */
+
+    /* opt-in off: a wide generation may not be extended */
+    assert(!unsetenv("CAPAGENT_HE20_5GHZ"));
+    provisions = acks = 0;
+    cap_handle_start(NULL, hdr, 1, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+    assert(!setenv("CAPAGENT_HE20_5GHZ", "indoor", 1));
+
+    /* the slave carrying its own narrow channel descriptor: still refused */
+    provisions = acks = 0;
+    cap_handle_start(NULL, hdr, 1, narrow, (uint16_t)nn, &c, mocked_success, no_wire);
+    assert(!provisions && !acks && vchan_get(0, &freq, NULL, NULL) && freq == 5200);
+
+    /* a truncated 0x0a TLV is a channel descriptor, not an absent one */
+    memcpy(bad, slave, sn);
+    put16(bad + sn, 0x0a);
+    put16(bad + sn + 2, 40);
+    cap_handle_start(NULL, hdr, 1, bad, (uint16_t)(sn + 4), &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+    /* trailing bytes that are not a whole TLV */
+    memcpy(bad, slave, sn);
+    cap_handle_start(NULL, hdr, 1, bad, (uint16_t)(sn + 2), &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+
+    /* oversized descriptor-less START */
+    memset(big, 0, sizeof(big));
+    put16(big, 0x03);
+    put16(big + 2, sizeof(big) - 4);
+    cap_handle_start(NULL, hdr, 1, big, (uint16_t)sizeof(big), &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+
+    /* the master's own port without a descriptor: it would drop the wide channel */
+    cap_handle_start(NULL, hdr, 0, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+
+    /* a descriptor-less START that would become the new lowest vapid (master) */
+    m->port = 2;
+    cap_handle_start(NULL, hdr, 1, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(!provisions && !acks);
+    m->port = 0;
+
+    /* another logical radio has no wide master: the baseline path decides */
+    cap_handle_start(NULL, hdr, 0x0101, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(provisions == 1 && acks == 1);
+
+    /* master row not wide (cached or live): the old guard decides, unchanged */
+    provisions = acks = 0;
+    m->wide_pid = 0;
+    m->wide_ifindex = 0;
+    m->start_len = (uint16_t)add_chan_desc(m->start, 0, 5180, 1, 3, 5180);
+    assert(!vap_phy_has_live_wide(0));
+    cap_handle_start(NULL, hdr, 1, slave, (uint16_t)sn, &c, mocked_success, no_wire);
+    assert(provisions == 1 && acks == 1);
+
+    memset(m, 0, sizeof(*m));
+    puts("slave START without channel descriptor joins a live wide master: PASS");
+}
+
 static void master_order_test(void)
 {
     /* Deliberately not in VAP ID order; a different radio's VAP0 cannot win. */
@@ -845,6 +933,7 @@ int main(int argc, char **argv)
     wide_netlink_test();
     master_order_test();
     mixed_start_test();
+    slave_join_wide_test();
     ra80_lines_test();
     country_prepare_test();
     return 0;

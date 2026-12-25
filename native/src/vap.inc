@@ -913,6 +913,8 @@ static int vap_refresh_ifindex(int port, uint8_t mac[6], int *changed)
 }
 
 static pid_t vap_wide_start_ready(int port, const struct he5_wide *want, const struct cfg *c);
+static int vap_start_wide_rules(int port, const uint8_t *body, uint16_t len,
+                                struct he5_wide *want);
 
 /* Complete a wide START after ownership/netdev resolution. Keep the actual
  * apply result in the ACK decision even if an earlier generation is ready. */
@@ -940,7 +942,7 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
     int phy = (port >> 8) & 0xff;
     int vapid = port & 0xff;
     struct he5_wide want;
-    int wide = he5_wide_request(body, len, &want);
+    int wide = vap_start_wide_rules(port, body, len, &want);
     if (!wide) vap_set_regdomain(0);
     if (phy >= MAX_RADIOS || vapid > 15) {
         fprintf(stderr, "vap: 0x6016 for invalid port 0x%04x, ignored\n", port);

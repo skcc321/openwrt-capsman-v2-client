@@ -151,7 +151,8 @@ static void cap_handle_start(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
                                            const uint8_t *, const uint8_t *,
                                            uint16_t))
 {
-    int wide = he5_wide_request(body, len, NULL);
+    struct he5_wide want;
+    int wide = vap_start_wide_rules(port, body, len, &want);
     if (wide && len > OWN_START_MAX) {
         fprintf(stderr, "RX 0x6016 port=0x%04x: oversized wide START refused\n", port);
         return;

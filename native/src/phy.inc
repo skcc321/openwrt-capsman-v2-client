@@ -885,6 +885,43 @@ static int vap_phy_has_live_wide(int phy)
     return 0;
 }
 
+/* A START with no 0x0a channel descriptor (every slave VAP the CHR sends)
+ * takes the radio's chandef from the master row at render time, so it cannot
+ * replace the wide descriptor, the vchan record or the channel. Such a row
+ * with a higher vapid than a wide master row runs under the wide-generation
+ * rules (verified ACK, rollback of a refused apply) and is launched by the
+ * per-VAP wide apply under the master's chandef, with the same STATUS and
+ * kernel proof. A START that carries any channel TLV (even a malformed one)
+ * or that could become the master (vapid not above the
+ * lowest row's) is not covered and stays under the cold-transition guard.
+ * Fills *want with the master's descriptor. */
+static int vap_start_inherits_wide_master(int port, const uint8_t *body, uint16_t len,
+                                          struct he5_wide *want)
+{
+    size_t p = 0;
+    for (; len - p >= 4;) {
+        uint16_t id = rd16(body + p), cl = rd16(body + p + 2);
+        p += 4;
+        if (id == 0x0a || cl > len - p) return 0;
+        p += cl;
+    }
+    if (p != len) return 0;
+    int master = vap_phy_master(port >> 8, NULL);
+    if (master < 0) return 0;
+    const struct own_entry *m = &g_own[master];
+    return (m->port & 0xff) < (port & 0xff) &&
+           he5_wide_request(m->start, m->start_len, want);
+}
+
+/* Which rules a START runs under: its own wide descriptor, or the wide
+ * master's it inherits. Returns 0 for an ordinary (narrow) START. */
+static int vap_start_wide_rules(int port, const uint8_t *body, uint16_t len,
+                                struct he5_wide *want)
+{
+    return he5_wide_request(body, len, want) ||
+           vap_start_inherits_wide_master(port, body, len, want);
+}
+
 /* Incoming and journaled bodies reach this gate before applying a PHY.
  * An experimental row must never be rendered under a different chandef. */
 static int vap_phy_wide_plan(int phy, int master, struct he5_wide *out)
