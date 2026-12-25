@@ -20,9 +20,8 @@
  *      factory reset).  A manager value is kept in memory for the process
  *      lifetime; a restart is a cold start again.
  *   3. neither: no country.  5 GHz and 6 GHz START and the HE gate refuse.
- *      2.4 GHz is not gated.  A START with no known channel at all is not
- *      gated either (it only re-uses a channel the radio's master already got
- *      through the gate).
+ *      2.4 GHz is not gated.  A START that names no channel at all is gated
+ *      like 5 GHz (2.4 GHz cannot be shown).  cc_start_refusal() owns the rule.
  *
  * There is no built-in default country anywhere.  The kernel regdomain is one
  * global setting (a self-managed phy keeps its own), so the value requested is
@@ -161,9 +160,8 @@ static int vap_set_regdomain(int early)
     return rc;
 }
 
-/* Decode TLV 0x4a of one 0x500b into the radio's state.  Records and reports only; the
- * caller decides whether the kernel may be asked (cc_handle_provision).  A body without
- * the TLV changes nothing. */
+/* Decode TLV 0x4a of one 0x500b into the radio's state.  Records and reports only; asking
+ * the kernel is cc_handle_provision().  A body without the TLV changes nothing. */
 static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)
 {
     const uint8_t *v = NULL;
