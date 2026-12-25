@@ -491,6 +491,7 @@ struct phy_bands {
 static void iface_chan(const char *ifn, unsigned *freq, unsigned *width);
 
 #include "iw_freq.inc"
+#include "country.inc"
 #include "he20.inc"
 #include "inval6017.inc"
 

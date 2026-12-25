@@ -50,7 +50,7 @@ Legend:
 | `security` (see below) | ✅ live | RSN IE from the manager, byte-identical |
 | `datapath` (see below) | ✅ live | VLAN per VAP |
 | `channel.frequency`, `band`, `width` (20/40/80) | ✅ live | `hw_mode`/`channel`/`ht_capab` derived. 6 GHz `6ghz-ax` is live at 20/40/80/160 on the virtual radio with descriptor band `0x04` (160 = width 5, not 4); `6ghz-be` uses `0x06` for EHT. 320 MHz EHT is encoded by v0.6.8 (`op_class=137`, `eht_oper_chwidth=9`, F89) |
-| `country` | ➖ not provisioned | CAPsMAN v2 sends no regulatory country; the CAP uses `--country` |
+| `country` | ✅ live (RouterOS 7.25.1) | every `0x500b` carries TLV `0x004a`, a u32 ISO 3166-1 numeric code of the profile `country` (measured: GR 300, UA 804, DE 276, LV 428, US 840). The CAP decodes it per radio and programs the regulatory domain (`country.inc`); the local `--country`/`COUNTRY=` or `wireless.radioN.country` is only the fallback before the manager is reached. An unknown code fails that radio closed. `0x6016` and the join response carry no country |
 | `dtim-period` | ✅ live | `0x6016` TLV `0x24` (u32) written as `dtim_period=` in that BSS only |
 | `tx-power` (configuration) | 🟡 applied, driver pins it | manager sends `0x500b` TLV `0x61`; the agent calls `NL80211_CMD_SET_WIPHY` (`ret=0`). The reference mt76 driver keeps reporting 20 dBm for every value, so it is a no-op on this hardware |
 | `installation` | ➖ not provisioned | no TLV observed on the wire; not implemented (hostapd defaults) |

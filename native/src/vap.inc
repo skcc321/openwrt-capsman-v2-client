@@ -31,10 +31,8 @@
 #define VAP_CONF_DIR "/tmp"
 #endif
 
-/* Regulatory country for hostapd.  CAPsMAN v2 does not deliver it in 0x500b or
- * 0x6016, so it is a CAP setting (--country / COUNTRY= in the config).  Empty
- * means "do not program a country": 5 GHz will then only come up if something
- * else already set the regdomain. */
+/* Regulatory country: see country.inc.  The manager sends it per radio in 0x500b
+ * (TLV 0x004a, ISO 3166-1 numeric); --country / COUNTRY= is the local fallback. */
 
 static int vap_hostapd_pid(const char *ifname);
 
@@ -265,7 +263,7 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
     /* Regulatory domain is set once by vap_set_regdomain(0); per-BSS
      * country_code stalls in COUNTRY_UPDATE.  11d/11h are only needed for
      * DFS channels. */
-    if (g_vap_country && g_vap_country[0] && vap_is_dfs_chan(chan))
+    if (cc_global() && vap_is_dfs_chan(chan))
         fprintf(f, "ieee80211d=1\nieee80211h=1\n");
     fprintf(f, "ieee80211n=1\nieee80211ac=1\n");
 
@@ -288,29 +286,20 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
     }
 }
 
-/* Program the regulatory domain once, before the first hostapd.  CAPsMAN v2
- * does not deliver a country, so it is a CAP setting (--country/COUNTRY=).
- * hostapd's own country_code makes it wait in COUNTRY_UPDATE for a regdomain
- * event that may never arrive when another interface already set the same
- * country; doing it here keeps the per-BSS start deterministic. */
-static int vap_set_regdomain(int early)
+/* Send one regulatory-domain request to the kernel (nl80211 REQ_SET_REG).  Which
+ * country, and when, is decided by country.inc (vap_set_regdomain).  hostapd's own
+ * country_code makes it wait in COUNTRY_UPDATE for a regdomain event that may never
+ * arrive when another interface already set the same country; requesting it here
+ * keeps the per-BSS start deterministic.  Returns 0 or a negative errno. */
+static int vap_reg_send(const char *cc)
 {
-    static int done, result;
-    if (done) return result;
-    if (!g_vap_country || !g_vap_country[0]) return 0;
     int rc = -ENODEV;
     if (nl_cmd_open() == 0) {
         struct nl_buf m;
         nlb_init(&m, NL80211_CMD_REQ_SET_REG, NLM_F_ACK);
-        nlb_put(&m, NL80211_ATTR_REG_ALPHA2, g_vap_country,
-                strlen(g_vap_country) + 1);
+        nlb_put(&m, NL80211_ATTR_REG_ALPHA2, cc, strlen(cc) + 1);
         rc = nl_send_ack(g_nl_cmd_fd, &m);
     }
-    /* A failed early request must not consume the provisioning-time hint. */
-    if (!early || !rc) { done = 1; result = rc; }
-    printf("vap: regulatory country=%s %s\n", g_vap_country,
-           rc ? strerror(rc < 0 ? -rc : rc) : "requested");
-    fflush(stdout);
     return rc;
 }
 
@@ -1003,6 +992,15 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
             sv->freq = sf;
             if (!wide) vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
         }
+    }
+
+    /* Fail closed: 5/6 GHz needs a country (manager or local), see country.inc. */
+    if (cc_blocks_start(phy, vp->freq)) {
+        fprintf(stderr, "vap: 0x6016 port 0x%04x freq %u refused: no regulatory country for "
+                "radio%d (manager sent none or an unknown code, and no local COUNTRY)\n",
+                port, (unsigned)vp->freq, phy);
+        fflush(stderr);
+        return 0;
     }
 
     char ifname[32];

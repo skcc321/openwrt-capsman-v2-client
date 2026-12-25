@@ -26,7 +26,8 @@ static int fixture_iw(int argc, char **argv)
             if ((f = fopen(cf, "w"))) { fprintf(f, "%d\n", seen + 1); fclose(f); }
             world = seen < 2;
         }
-        printf("global\ncountry %s: DFS-ETSI\n", world ? "00" : "GR");
+        const char *cc = getenv("M1_CC");
+        printf("global\ncountry %s: DFS-ETSI\n", world ? "00" : cc ? cc : "GR");
         if (!strcmp(mode, "split-auto-bw"))
             puts("\t(5110 - 5190 @ 80), (N/A, 23), (N/A), AUTO-BW\n"
                  "\t(5190 - 5270 @ 80), (N/A, 23), (N/A), AUTO-BW");
@@ -906,6 +907,103 @@ static void country_prepare_test(void)
     puts("country request before NEWPHY: PASS");
 }
 
+
+/* Country from the manager (0x500b TLV 0x4a) drives the HE gate and the 5 GHz START:
+ * the manager value wins over the local one, an unreadable code or no source fails closed. */
+static int cc_reg_fake(const char *cc)
+{
+    return 0;
+}
+
+static void manager_country_test(void)
+{
+    uint8_t b[64], v[4];
+    size_t bn;
+    cc_reg_send = cc_reg_fake;
+    assert(!setenv("CAPAGENT_HE20_5GHZ", "indoor", 1));
+    assert(!unsetenv("M1_FIXTURE"));
+    /* manager UA, no local value, kernel shows UA: rows offered */
+    memset(&g_cc, 0, sizeof(g_cc));
+    g_cc_applied[0] = 0;
+    g_vap_country = NULL;
+    assert(!setenv("M1_CC", "UA", 1));
+    assert(!newphy_ax_mask());                               /* no source yet */
+    put32(v, 804);
+    bn = put_el(b, 0x4a, v, 4);
+    assert(cc_note_provision(0, b, (uint16_t)bn) == CC_NOTE_OK);
+    assert(newphy_ax_mask() == 1);
+    /* the kernel still shows another country than the manager's: the gate refuses */
+    assert(!setenv("M1_CC", "GR", 1));
+    assert(!newphy_ax_mask());
+    /* manager UA wins over local GR even when the kernel shows only GR: never falls back */
+    g_vap_country = "GR";
+    assert(!newphy_ax_mask());
+    assert(!setenv("M1_CC", "UA", 1));
+    assert(newphy_ax_mask() == 1);
+    /* unknown manager code fails this radio closed although the local value is fine */
+    memset(&g_cc, 0, sizeof(g_cc));
+    put32(v, 9999);
+    bn = put_el(b, 0x4a, v, 4);
+    assert(cc_note_provision(0, b, (uint16_t)bn) == CC_NOTE_UNKNOWN);
+    assert(!setenv("M1_CC", "GR", 1));
+    assert(!newphy_ax_mask());
+    /* a START at 5 GHz without any country is refused before the netdev is resolved,
+     * 2.4 GHz is not */
+    static const struct { uint32_t freq; int refused; } st[] = {{5745, 1}, {5955, 1}, {2412, 0}};
+    memset(&g_cc, 0, sizeof(g_cc));
+    g_vap_country = NULL;
+    struct cfg c = { .vap_auto = 1 };
+    for (size_t i = 0; i < 3; i++) {
+        uint8_t sub[32], w = 1, band = 3, body[64];
+        put32(v, st[i].freq);
+        size_t sn = put_el(sub, 0x0b, v, 4);
+        sn += put_el(sub + sn, 0x0c, &w, 1);
+        sn += put_el(sub + sn, 0x10, &band, 1);
+        size_t n = put_el(body, 0x0a, sub, sn);
+        char tmpl[] = "/tmp/m1-err-XXXXXX";
+        int fd = mkstemp(tmpl), saved = dup(2);
+        assert(fd >= 0 && saved >= 0);
+        fflush(stderr);
+        assert(dup2(fd, 2) >= 0);
+        vap_provision(0x0001, body, (uint16_t)n, &c);
+        fflush(stderr);
+        assert(dup2(saved, 2) >= 0);
+        close(saved);
+        char log[512] = "";
+        assert(pread(fd, log, sizeof(log) - 1, 0) >= 0);
+        close(fd);
+        unlink(tmpl);
+        assert(!!strstr(log, "no regulatory country") == st[i].refused);
+    }
+    /* the same 5 GHz START passes the country gate once a local value exists (offline fallback) */
+    g_vap_country = "UA";
+    {
+        uint8_t sub[32], w = 1, band = 3, body[64];
+        put32(v, 5745);
+        size_t sn = put_el(sub, 0x0b, v, 4);
+        sn += put_el(sub + sn, 0x0c, &w, 1);
+        sn += put_el(sub + sn, 0x10, &band, 1);
+        size_t n = put_el(body, 0x0a, sub, sn);
+        char tmpl[] = "/tmp/m1-err-XXXXXX";
+        int fd = mkstemp(tmpl), saved = dup(2);
+        fflush(stderr);
+        assert(dup2(fd, 2) >= 0);
+        vap_provision(0x0001, body, (uint16_t)n, &c);
+        fflush(stderr);
+        assert(dup2(saved, 2) >= 0);
+        close(saved);
+        char log[512] = "";
+        assert(pread(fd, log, sizeof(log) - 1, 0) >= 0);
+        close(fd);
+        unlink(tmpl);
+        assert(!strstr(log, "no regulatory country"));
+    }
+    memset(&g_cc, 0, sizeof(g_cc));
+    g_vap_country = "GR";
+    assert(!unsetenv("M1_CC"));
+    puts("manager country drives the HE gate and the 5 GHz START: PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) return fixture_iw(argc, argv);
@@ -936,5 +1034,6 @@ int main(int argc, char **argv)
     slave_join_wide_test();
     ra80_lines_test();
     country_prepare_test();
+    manager_country_test();
     return 0;
 }

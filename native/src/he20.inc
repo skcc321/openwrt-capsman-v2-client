@@ -300,7 +300,8 @@ static unsigned he20_reg_ready(FILE *fp, const char *country)
  * output if iw fails. SIGCHLD has no asynchronous reaper in this path. */
 enum he5_iw_query { HE5_PHY_INFO, HE5_PHY_WIDTHS, HE5_REG, HE5_REG_READY };
 
-static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
+static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query,
+                             const char *country)
 {
     int fd[2], status;
     if (pipe(fd) != 0) return 0;
@@ -320,8 +321,8 @@ static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
     unsigned mask = 0;
     FILE *fp = fdopen(fd[0], "r");
     if (fp) {
-        if (query == HE5_REG) mask = he20_reg_mask(fp, phy, g_vap_country);
-        else if (query == HE5_REG_READY) mask = he20_reg_ready(fp, g_vap_country);
+        if (query == HE5_REG) mask = he20_reg_mask(fp, phy, country);
+        else if (query == HE5_REG_READY) mask = he20_reg_ready(fp, country);
         else if (query == HE5_PHY_INFO) mask = he20_phy_mask(fp);
         else mask = he5_phy_widths(fp);
         fclose(fp);
@@ -331,39 +332,44 @@ static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
     return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? mask : 0;
 }
 
-static int he20_country_valid(void)
-{
-    return g_vap_country && strlen(g_vap_country) == 2 &&
-           strspn(g_vap_country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 2;
-}
-
 /* The configured country normally reaches the kernel only when the first BSS
  * is provisioned, i.e. after NEWPHY. The regulatory gate below would then see
  * the world domain at NEWPHY time and the manager would get no AX rows. With
- * the opt-in on, request the configured country once before NEWPHY and wait,
- * bounded, until iw shows it. The gate still decides on the observed rules;
- * after a timeout the per-PHY gate alone decides. Returns 1 when the country is visible. */
+ * the opt-in on, request the country in force (country.inc: the manager value
+ * kept from an earlier session, else the local one) once before NEWPHY and
+ * wait, bounded, until iw shows it. The gate still decides on the observed
+ * rules; after a timeout the per-PHY gate alone decides. Returns 1 when the
+ * country is visible. */
 static int he20_reg_wait_ms = 5000;
 static int (*he20_reg_request)(int early) = vap_set_regdomain; /* tests replace it */
 
-static int he20_prepare_country(void)
+/* Poll, bounded, until `iw reg get` names `cc` in every section. */
+static int he20_reg_wait(const char *cc)
 {
-    if (!he20_discovery_enabled() || !he20_country_valid()) return 0;
-    if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
-    he20_reg_request(1);
-    for (int waited = 0; waited < he20_reg_wait_ms && !g_stopping; waited += 200) {
+    for (int waited = 0; !g_stopping; waited += 200) {
+        if (he20_iw_mask(0, "", HE5_REG_READY, cc)) return 1;
+        if (waited >= he20_reg_wait_ms) break;
         usleep(200 * 1000);
-        if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
     }
     if (g_stopping) return 0;
     fprintf(stderr, "he20: country %s not visible in every iw reg get section after %d ms; the per-PHY gate decides\n",
-            g_vap_country, he20_reg_wait_ms);
+            cc, he20_reg_wait_ms);
     return 0;
+}
+
+static int he20_prepare_country(void)
+{
+    const char *cc = cc_global();
+    if (!he20_discovery_enabled() || !cc) return 0;
+    if (he20_iw_mask(0, "", HE5_REG_READY, cc)) return 1;
+    he20_reg_request(1);
+    return he20_reg_wait(cc);
 }
 
 static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb)
 {
-    if (!he20_discovery_enabled() || !he20_country_valid()) return 0;
+    const char *cc = cc_for_radio(phy);
+    if (!he20_discovery_enabled() || !cc) return 0;
     /* 0x04 is shared with 6 GHz. Leave a 6 GHz inventory untouched. */
     unsigned inventory = 0;
     for (int j = 0; j < pb->nfreq; j++) {
@@ -375,13 +381,13 @@ static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb)
     int idx = real_phy(phy);
     char name[32];
     phy_name_by_index(idx, name, sizeof(name));
-    unsigned hw = (inventory | HE5_WIDE) & he20_iw_mask(idx, name, HE5_PHY_INFO);
+    unsigned hw = (inventory | HE5_WIDE) & he20_iw_mask(idx, name, HE5_PHY_INFO, cc);
     if (!(hw & HE20_ROWS)) return 0;
-    unsigned mask = hw & he20_iw_mask(idx, name, HE5_REG);
+    unsigned mask = hw & he20_iw_mask(idx, name, HE5_REG, cc);
     if ((mask & 0x3) != 0x3) mask &= ~HE5_WIDE;
     if ((mask & HE20_ROWS) != HE20_ROWS) mask &= ~HE5_W80;
     if (mask & HE5_WIDE)
-        mask &= HE20_ROWS | he20_iw_mask(idx, name, HE5_PHY_WIDTHS);
+        mask &= HE20_ROWS | he20_iw_mask(idx, name, HE5_PHY_WIDTHS, cc);
     return mask;
 }
 

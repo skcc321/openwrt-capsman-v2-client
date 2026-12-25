@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test inval6017-test scoped-retire-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test inval6017-test scoped-retire-test country-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -198,6 +198,14 @@ m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_m1_he20 \
 	    tests/test_m1_he20.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	$(W53_TEST_DIR)/test_m1_he20
+
+# Host test: regulatory country from the manager (0x500b TLV 0x4a) with the local fallback.
+country-test: tests/test_country.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)/country
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_country \
+	    tests/test_country.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	cd $(W53_TEST_DIR)/country && ../test_country
 
 # Pure host test: which VAP a manager 0x6017 names (header port); no radio or manager.
 inval6017-test: tests/test_inval6017.c src/inval6017.inc
