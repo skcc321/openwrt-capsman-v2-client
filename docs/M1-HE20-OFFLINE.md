@@ -159,3 +159,24 @@ without wide readiness fields. The suite does not launch
 wpad, exercise a live kernel/driver chandef, or connect to CHR. A target
 build and proof that the target wpad emits the required STATUS fields and
 matches the expected kernel chandef remain required before any RF use.
+
+## Packaged use on OpenWrt (release-3)
+
+- `HE5GHZ=indoor` in `/etc/cap/capagent.conf` (commented out in the shipped
+  default) sets `CAPAGENT_HE20_5GHZ=indoor`; `COUNTRY=XX` must be set too.
+  An existing unit keeps its operator `capagent.conf`, so the two lines have
+  to be added there (the packaged default only reaches fresh installs and
+  unmodified conffiles).
+- The configured country is requested once before the first NEWPHY and the
+  agent waits up to 5 s until `iw reg get` shows it in every section
+  (`he20_prepare_country`). The gate still decides on the observed rules; if
+  the country does not appear, no AX row is offered. Without this, a CAP
+  booted in world domain 00 (the installed RA80 state: global `00`,
+  self-managed phy1 `US`) advertises no AX rows at all.
+- Known limits (reviewed, accepted for the canary, not fixed here): the wide
+  readiness receipt is not journaled, so after an agent restart a live HE40/80
+  BSS is not re-ACKed until `stop` then `start`; a refused wide START rolls
+  back the journal row but not the in-memory VAP flags; the wide path skips
+  the SSID-twin release; `ieee80211ax` support of the hostapd build is not
+  probed; `iw` probes have no timeout; with the opt-in off an AX 40/80
+  START is refused instead of being run as VHT.

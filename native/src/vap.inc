@@ -33,7 +33,6 @@
  * 0x6016, so it is a CAP setting (--country / COUNTRY= in the config).  Empty
  * means "do not program a country": 5 GHz will then only come up if something
  * else already set the regdomain. */
-static const char *g_vap_country;
 
 static int vap_hostapd_pid(const char *ifname);
 
@@ -261,7 +260,7 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
      * written for a DFS primary.  The stock OpenWrt hostapd already ships
      * this option (300-noscan.patch) and netifd sets ht_coex=0. */
     if (width >= 80 && !vap_is_dfs_chan(chan)) fprintf(f, "noscan=1\n");
-    /* Regulatory domain is set once by vap_set_regdomain(); per-BSS
+    /* Regulatory domain is set once by vap_set_regdomain(0); per-BSS
      * country_code stalls in COUNTRY_UPDATE.  11d/11h are only needed for
      * DFS channels. */
     if (g_vap_country && g_vap_country[0] && vap_is_dfs_chan(chan))
@@ -292,20 +291,23 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok,
  * hostapd's own country_code makes it wait in COUNTRY_UPDATE for a regdomain
  * event that may never arrive when another interface already set the same
  * country; doing it here keeps the per-BSS start deterministic. */
-static int vap_set_regdomain(void)
+static int vap_set_regdomain(int early)
 {
-    static int done;
-    if (done) return 0;
-    done = 1;
+    static int done, result;
+    if (done) return result;
     if (!g_vap_country || !g_vap_country[0]) return 0;
-    if (nl_cmd_open() != 0) return -1;
-    struct nl_buf m;
-    nlb_init(&m, NL80211_CMD_REQ_SET_REG, NLM_F_ACK);
-    nlb_put(&m, NL80211_ATTR_REG_ALPHA2, g_vap_country,
-            strlen(g_vap_country) + 1);
-    int rc = nl_send_ack(g_nl_cmd_fd, &m);
+    int rc = -ENODEV;
+    if (nl_cmd_open() == 0) {
+        struct nl_buf m;
+        nlb_init(&m, NL80211_CMD_REQ_SET_REG, NLM_F_ACK);
+        nlb_put(&m, NL80211_ATTR_REG_ALPHA2, g_vap_country,
+                strlen(g_vap_country) + 1);
+        rc = nl_send_ack(g_nl_cmd_fd, &m);
+    }
+    /* A failed early request must not consume the provisioning-time hint. */
+    if (!early || !rc) { done = 1; result = rc; }
     printf("vap: regulatory country=%s %s\n", g_vap_country,
-           rc ? strerror(rc < 0 ? -rc : rc) : "set");
+           rc ? strerror(rc < 0 ? -rc : rc) : "requested");
     fflush(stdout);
     return rc;
 }
@@ -939,7 +941,7 @@ static int vap_provision(int port, const uint8_t *body, uint16_t len,
     int vapid = port & 0xff;
     struct he5_wide want;
     int wide = he5_wide_request(body, len, &want);
-    if (!wide) vap_set_regdomain();
+    if (!wide) vap_set_regdomain(0);
     if (phy >= MAX_RADIOS || vapid > 15) {
         fprintf(stderr, "vap: 0x6016 for invalid port 0x%04x, ignored\n", port);
         fflush(stderr);

@@ -280,9 +280,24 @@ static unsigned he20_reg_mask(FILE *fp, int phy, const char *country)
     return seen[1] ? global & good[1] & ~bad[1] : global;
 }
 
+/* 1 when every regulatory section names the configured country (and there is
+ * at least one): the request has taken effect on the global domain and on any
+ * self-managed phy. Anything else, including a parse oddity, is not ready. */
+static unsigned he20_reg_ready(FILE *fp, const char *country)
+{
+    char line[512];
+    unsigned seen = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "country ", 8)) continue;
+        if (strncmp(line + 8, country, 2) || line[10] != ':') return 0;
+        seen = 1;
+    }
+    return !ferror(fp) && seen;
+}
+
 /* Read-only commands, without a shell. Ignore even good-looking partial
  * output if iw fails. SIGCHLD has no asynchronous reaper in this path. */
-enum he5_iw_query { HE5_PHY_INFO, HE5_PHY_WIDTHS, HE5_REG };
+enum he5_iw_query { HE5_PHY_INFO, HE5_PHY_WIDTHS, HE5_REG, HE5_REG_READY };
 
 static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
 {
@@ -294,7 +309,7 @@ static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
         close(fd[0]);
         if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
         if (fd[1] != STDOUT_FILENO) close(fd[1]);
-        if (query == HE5_REG) execl(iw, iw, "reg", "get", (char *)NULL);
+        if (query == HE5_REG || query == HE5_REG_READY) execl(iw, iw, "reg", "get", (char *)NULL);
         else execl(iw, iw, "phy", name, query == HE5_PHY_INFO ? "info" : "channels",
                    (char *)NULL);
         _exit(127);
@@ -305,6 +320,7 @@ static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
     FILE *fp = fdopen(fd[0], "r");
     if (fp) {
         if (query == HE5_REG) mask = he20_reg_mask(fp, phy, g_vap_country);
+        else if (query == HE5_REG_READY) mask = he20_reg_ready(fp, g_vap_country);
         else if (query == HE5_PHY_INFO) mask = he20_phy_mask(fp);
         else mask = he5_phy_widths(fp);
         fclose(fp);
@@ -314,11 +330,38 @@ static unsigned he20_iw_mask(int phy, const char *name, enum he5_iw_query query)
     return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? mask : 0;
 }
 
+static int he20_country_valid(void)
+{
+    return g_vap_country && strlen(g_vap_country) == 2 &&
+           strspn(g_vap_country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == 2;
+}
+
+/* The configured country normally reaches the kernel only when the first BSS
+ * is provisioned, i.e. after NEWPHY. The regulatory gate below would then see
+ * the world domain at NEWPHY time and the manager would get no AX rows. With
+ * the opt-in on, request the configured country once before NEWPHY and wait,
+ * bounded, until iw shows it. The gate still decides on the observed rules;
+ * a timeout leaves the gate closed. Returns 1 when the country is visible. */
+static int he20_reg_wait_ms = 5000;
+static int (*he20_reg_request)(int early) = vap_set_regdomain; /* tests replace it */
+
+static int he20_prepare_country(void)
+{
+    if (!he20_discovery_enabled() || !he20_country_valid()) return 0;
+    if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
+    he20_reg_request(1);
+    for (int waited = 0; waited < he20_reg_wait_ms; waited += 200) {
+        usleep(200 * 1000);
+        if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
+    }
+    fprintf(stderr, "he20: country %s not visible in iw reg get after %d ms; AX rows stay closed\n",
+            g_vap_country, he20_reg_wait_ms);
+    return 0;
+}
+
 static unsigned he20_discovery_mask(int phy, const struct phy_bands *pb)
 {
-    if (!he20_discovery_enabled() || !g_vap_country ||
-        strlen(g_vap_country) != 2 ||
-        strspn(g_vap_country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != 2) return 0;
+    if (!he20_discovery_enabled() || !he20_country_valid()) return 0;
     /* 0x04 is shared with 6 GHz. Leave a 6 GHz inventory untouched. */
     unsigned inventory = 0;
     for (int j = 0; j < pb->nfreq; j++) {

@@ -16,7 +16,17 @@ static int fixture_iw(int argc, char **argv)
         !strncmp(mode, "reg-", 4) || !strncmp(mode, "phy-no", 6) ||
         !strcmp(mode, "split-auto-bw") || !strcmp(mode, "missing-he-width") || ra80;
     if (!strcmp(op, "reg")) {
-        printf("global\ncountry %s: DFS-ETSI\n", !strcmp(mode, "world") ? "00" : "GR");
+        int world = !strcmp(mode, "world");
+        if (!strcmp(mode, "late-gr")) {
+            /* the regulatory request takes a few polls to show up */
+            const char *cf = getenv("M1_COUNTER");
+            int seen = 0;
+            FILE *f = cf ? fopen(cf, "r") : NULL;
+            if (f) { if (fscanf(f, "%d", &seen) != 1) seen = 0; fclose(f); }
+            if ((f = fopen(cf, "w"))) { fprintf(f, "%d\n", seen + 1); fclose(f); }
+            world = seen < 2;
+        }
+        printf("global\ncountry %s: DFS-ETSI\n", world ? "00" : "GR");
         if (!strcmp(mode, "split-auto-bw"))
             puts("\t(5110 - 5190 @ 80), (N/A, 23), (N/A), AUTO-BW\n"
                  "\t(5190 - 5270 @ 80), (N/A, 23), (N/A), AUTO-BW");
@@ -775,6 +785,39 @@ static void regulatory_tests(void)
     puts("M1 regulatory and default controls: PASS");
 }
 
+/* The configured country must reach the kernel before the first NEWPHY, or
+ * the regulatory gate sees world domain 00 and offers no AX rows. */
+static int reg_requests;
+static int fake_reg_request(int early)
+{
+    reg_requests += early;
+    return 0;
+}
+
+static void country_prepare_test(void)
+{
+    he20_reg_request = fake_reg_request;   /* never touch the host's regdomain */
+    char tmpl[] = "/tmp/m1-counter-XXXXXX";
+    int fd = mkstemp(tmpl);
+    assert(fd >= 0);
+    close(fd);
+    assert(!setenv("M1_COUNTER", tmpl, 1));
+    assert(!setenv("M1_FIXTURE", "late-gr", 1));
+    he20_reg_wait_ms = 3000;
+    assert(he20_prepare_country() == 1 && reg_requests == 1); /* requested once, polls until GR */
+    uint8_t b[BODY_MAX];
+    size_t n = add_channel_tlvs(b, 0, 0);
+    assert(count_row(b, n, 5180, 0x04, 1) == 1);
+    assert(!setenv("M1_FIXTURE", "world", 1));
+    he20_reg_wait_ms = 400;
+    assert(he20_prepare_country() == 0 && reg_requests == 2); /* never GR: bounded, fail closed */
+    n = add_channel_tlvs(b, 0, 0);
+    assert(count_row(b, n, 5180, 0x04, 1) == 0);
+    assert(!unsetenv("M1_FIXTURE"));
+    unlink(tmpl);
+    puts("country request before NEWPHY: PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) return fixture_iw(argc, argv);
@@ -803,5 +846,6 @@ int main(int argc, char **argv)
     master_order_test();
     mixed_start_test();
     ra80_lines_test();
+    country_prepare_test();
     return 0;
 }
