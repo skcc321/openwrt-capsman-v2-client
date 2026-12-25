@@ -1,5 +1,6 @@
 /* M1 discovery-only experiment, informed by PR #2 (d02ee6a).
- * Do not alter the legacy inventory or apply a regulatory hint here. */
+ * Do not alter the legacy inventory here. The only side effect is the one
+ * country request in he20_prepare_country() (opt-in on, before NEWPHY). */
 
 #define HE20_FIRST 5180u
 #define HE20_COUNT 4u
@@ -350,11 +351,11 @@ static int he20_prepare_country(void)
     if (!he20_discovery_enabled() || !he20_country_valid()) return 0;
     if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
     he20_reg_request(1);
-    for (int waited = 0; waited < he20_reg_wait_ms; waited += 200) {
+    for (int waited = 0; waited < he20_reg_wait_ms && !g_stopping; waited += 200) {
         usleep(200 * 1000);
         if (he20_iw_mask(0, "", HE5_REG_READY)) return 1;
     }
-    fprintf(stderr, "he20: country %s not visible in iw reg get after %d ms; AX rows stay closed\n",
+    fprintf(stderr, "he20: country %s not visible in every iw reg get section after %d ms; the per-PHY gate decides\n",
             g_vap_country, he20_reg_wait_ms);
     return 0;
 }

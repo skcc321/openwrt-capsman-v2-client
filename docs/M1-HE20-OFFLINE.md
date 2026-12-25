@@ -18,8 +18,9 @@ and conflicting rules cannot authorize a row. The opt-in assumes the
 indoor condition has independently been verified; it does not establish
 regulatory clearance. The `iw` text is not a complete representation of
 all nl80211 flags, so use it only for this offline discovery candidate,
-never as the authorization source for enabling an AP. The experiment does
-not issue a country hint or alter the legacy or 6 GHz channel inventory.
+never as the authorization source for enabling an AP. The discovery itself
+does not alter the legacy or 6 GHz channel inventory (the one country request
+before NEWPHY is described under "Packaged use").
 With opt-in off, advertisement and START handling are unchanged.
 
 At that checkpoint, with the exact opt-in, 5 GHz `0x04` START and incomplete channel TLVs were
@@ -170,7 +171,9 @@ matches the expected kernel chandef remain required before any RF use.
 - The configured country is requested once before the first NEWPHY and the
   agent waits up to 5 s until `iw reg get` shows it in every section
   (`he20_prepare_country`). The gate still decides on the observed rules; if
-  the country does not appear, no AX row is offered. Without this, a CAP
+  the country does not appear in every section, the per-PHY gate alone decides
+  (it still requires the configured country in the global rules and in the
+  radio's own section). Without this, a CAP
   booted in world domain 00 (the installed RA80 state: global `00`,
   self-managed phy1 `US`) advertises no AX rows at all.
 - Known limits (reviewed, accepted for the canary, not fixed here): the wide

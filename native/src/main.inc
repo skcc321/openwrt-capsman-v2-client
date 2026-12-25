@@ -375,6 +375,7 @@ static int run_once(struct cfg *c)
     /* The opt-in 5 GHz AX rows are gated on the regulatory domain: request
      * the configured country before the first NEWPHY reads it. */
     he20_prepare_country();
+    if (g_stopping) goto out;
     for (int phy = 0; phy < c->nradios; phy++) {
         size_t n;
         build_newphy(body, c->macs[phy], phy, &n);
