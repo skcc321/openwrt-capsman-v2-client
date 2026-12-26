@@ -55,11 +55,11 @@ Legend:
 | `tx-power` (configuration) | 🟡 applied, driver pins it | manager sends `0x500b` TLV `0x61`; the agent calls `NL80211_CMD_SET_WIPHY` (`ret=0`). The reference mt76 driver keeps reporting 20 dBm for every value, so it is a no-op on this hardware |
 | `installation` | ➖ not provisioned | no TLV observed on the wire; not implemented (hostapd defaults) |
 | `tx-chains` | ➖ not provisioned | no TLV observed; radio chain count is the driver default |
-| `antenna-gain` | ➖ not provisioned | no TLV observed; not implemented |
-| `multicast-enhance` | ➖ not provisioned | no TLV observed; not implemented |
-| `qos-classifier` | ➖ not provisioned | no TLV observed; not implemented |
-| `beacon-interval` | ➖ not provisioned | no TLV observed; hostapd default beacon interval is used |
-| `distance` | ➖ not provisioned | no TLV observed; not implemented |
+| `antenna-gain` | ❌ sent, not implemented | CHR 7.25.1 + virtual CAP: `0x500b` TLV `0x62`, changing from absent to u32 value 6 (`t_affd69b4`, case `a/cfg-antenna-gain`) |
+| `multicast-enhance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x8f` from 0 to 1 (`a/cfg-multicast-enhance`) |
+| `qos-classifier` | ➖ no measured provisioning delta | CHR 7.25.1 + virtual CAP, `c/cfg-qos-dscp`; not a datapath QoS test |
+| `beacon-interval` | ❌ sent, not implemented | CHR 7.25.1 changes `0x6016` TLV `0x23` from 100 to 500 (u32 BE, `d/cfg-beacon-100` / `d/cfg-beacon-500`); managed hostapd renderer does not set `beacon_int` |
+| `distance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x25` (`a/cfg-distance`, `d/cfg-distance-5000-retest`); no proof of CAP-side timing application |
 | `frame-lifetime` | ➖ not provisioned | no TLV observed; not implemented |
 | `guard-interval` | ➖ not provisioned | no TLV observed; hostapd/HT defaults are used |
 | `hw-protection-mode` | ➖ not provisioned | no TLV observed; not implemented |
@@ -81,7 +81,7 @@ Legend:
 | `wpa2-eap` / 802.1X / RADIUS | ✅ **live** | `sec-eap` (wpa2-eap, peap, ccmp) + FreeRADIUS 3.2.8 on 10.0.0.3 (`captest`); CAP writes `wpa_key_mgmt=WPA-EAP`, `ieee80211w=1`, `external_rsn_auth=1` (patch `9999a` allows AKM 1/5); station `authorized: yes`, RADIUS logs the user, ping 3/3 0% loss (F53). The earlier `invalid Message-Authenticator` failure was a duplicate/stale RADIUS entry, since fixed |
 | `wpa-psk-sha256` | ➖ not exercised | RouterOS 7.25.1 has no SHA256-only security value to select; the CAP parses AKM 6 but the path is not exercised |
 | `wps` | ➖ not exposed | CAPsMAN v2 does not provision WPS to the CAP |
-| `ft` / 802.11r | 🟡 CAP-side ready | `rsn_decide.h` handles AKM 3/4 and MDID, but 7.25.1 sends no MDE (F61) |
+| `ft`, `ft-over-ds`, `ft-mobility-domain` | 🟡 advertised; end-to-end not established | In CHR 7.25.1, FT adds the Mobility Domain IE (ID 54) inside `0x6016` TLV `0x04`. The same blob changes when mobility-domain or over-DS is changed individually with FT enabled (`t_affd69b4`, `b/sec-ft*`). Parsing/advertisement is not an FT association. The CAPsMAN lab's separate `t_c71cd240` fixture rejected FT-PSK with external RSN auth and lost BSS readiness. |
 
 ## `datapath` settings
 
@@ -94,6 +94,7 @@ Legend:
 | multi-passphrase / PPSK | ➖ not available | RouterOS 7.25.1 exposes only a `multi-passphrase-group` boolean (no passphrase-group object), so there is nothing to provision; per-station keys are manager-side anyway |
 | `bridge`, `interface`, `interface-list` | ➖ not provisioned | the CAP derives the bridge from `vlan-id`; no such TLV is sent |
 | `local-forwarding` | ➖ not applicable | not a separate CAPsMAN v2 setting here; the supported equivalent is `traffic-processing=on-cap`, and CAPsMAN v2 never sends the PSK |
+| Client Isolation (`client-isolation`) | ➖ not sent on the tested `on-cap` path | Identical captured provisioning for the toggle on CHR 7.25.1 (`t_d296b0b2`, `t_affd69b4/b/dp-client-isolation`); the base renderer writes `ap_isolate=0`. Do not rely on this flag for same-BSS policy. |
 | `client-to-client-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 | `.1x-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 
