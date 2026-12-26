@@ -144,6 +144,17 @@ sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
 	    for event in config interface manual; do \
 	        timeout 20 ../test_sigterm reload "$$init" $$event || exit; done; done
 
+# Host test: regulatory country from the manager (0x500b TLV 0x4a) with the local value as
+# fallback.  Built from the full agent unit, so it needs host mbedTLS 3 like sigterm-test and
+# is not part of `check`.
+.PHONY: country-test
+country-test: tests/test_country.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)/country
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_country \
+	    tests/test_country.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	cd $(W53_TEST_DIR)/country && ../test_country
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)

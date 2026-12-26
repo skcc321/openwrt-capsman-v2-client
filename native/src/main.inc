@@ -421,6 +421,9 @@ static int run_once(struct cfg *c)
             }
             printf("RX 0x500b phy=%d vap=%d a2=%d len=%d\n", phy, vap, a2, len);
             fflush(stdout);
+            /* The profile's country (TLV 0x4a) decides the regulatory domain; request
+             * it before the CreateVap answer and the later START read the regdomain. */
+            cc_handle_provision(phy, c->nradios, body, len);
             if (phy >= 0 && phy < c->nradios)
                 createvap_response(&ssl, hdr + 2, phy, vap, c, body, len);
             if (!own_managed_strict(port)) {

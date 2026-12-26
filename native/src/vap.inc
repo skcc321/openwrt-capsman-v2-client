@@ -29,16 +29,6 @@
 
 #define VAP_CONF_DIR "/tmp"
 
-/* Regulatory country for hostapd, from the CAP setting (--country / COUNTRY=
- * in the config).  Empty means "do not program a country": 5 GHz will then
- * only come up if something else already set the regdomain.
- *
- * RouterOS 7.25.1 does send the profile country: every 0x500b observed
- * carries it as TLV 0x4a (u32 big-endian, ISO 3166-1 numeric code); the 2.4 GHz
- * 0x6016 does not.  This agent does not read it for the regulatory domain; the
- * CAP value above is what is programmed. */
-static const char *g_vap_country;
-
 static int vap_hostapd_pid(const char *ifname);
 
 /* W46: remember the per-VAP RSN policy the manager sent in 0x6016.  The
@@ -254,7 +244,7 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
     /* Regulatory domain is set once by vap_set_regdomain(); per-BSS
      * country_code stalls in COUNTRY_UPDATE.  11d/11h are only needed for
      * DFS channels. */
-    if (g_vap_country && g_vap_country[0] && vap_is_dfs_chan(chan))
+    if (cc_global() && vap_is_dfs_chan(chan))
         fprintf(f, "ieee80211d=1\nieee80211h=1\n");
     fprintf(f, "ieee80211n=1\nieee80211ac=1\n");
 
@@ -269,27 +259,18 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
     }
 }
 
-/* Program the regulatory domain once, before the first hostapd.  CAPsMAN v2
- * does not deliver a country, so it is a CAP setting (--country/COUNTRY=).
- * hostapd's own country_code makes it wait in COUNTRY_UPDATE for a regdomain
- * event that may never arrive when another interface already set the same
- * country; doing it here keeps the per-BSS start deterministic. */
-static int vap_set_regdomain(void)
+/* Send one regulatory-domain request to the kernel (nl80211 REQ_SET_REG).  Which
+ * country, and when, is decided by country.inc (vap_set_regdomain).  hostapd's own
+ * country_code makes it wait in COUNTRY_UPDATE for a regdomain event that may never
+ * arrive when another interface already set the same country; requesting it here
+ * keeps the per-BSS start deterministic.  Returns 0 or a negative errno. */
+static int vap_reg_send(const char *cc)
 {
-    static int done;
-    if (done) return 0;
-    done = 1;
-    if (!g_vap_country || !g_vap_country[0]) return 0;
-    if (nl_cmd_open() != 0) return -1;
+    if (nl_cmd_open() != 0) return -ENODEV;
     struct nl_buf m;
     nlb_init(&m, NL80211_CMD_REQ_SET_REG, NLM_F_ACK);
-    nlb_put(&m, NL80211_ATTR_REG_ALPHA2, g_vap_country,
-            strlen(g_vap_country) + 1);
-    int rc = nl_send_ack(g_nl_cmd_fd, &m);
-    printf("vap: regulatory country=%s %s\n", g_vap_country,
-           rc ? strerror(rc < 0 ? -rc : rc) : "set");
-    fflush(stdout);
-    return rc;
+    nlb_put(&m, NL80211_ATTR_REG_ALPHA2, cc, strlen(cc) + 1);
+    return nl_send_ack(g_nl_cmd_fd, &m);
 }
 
 /* Create an AP netdev on the wiphy.  Returns the ifindex or <= 0. */
