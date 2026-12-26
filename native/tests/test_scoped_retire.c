@@ -77,6 +77,16 @@ static struct own_entry *row(int phy, int vapid, unsigned freq, pid_t pid)
 
 static int probe_ok, probes;
 
+/* Records the wide receipt the apply step sees for port 0x0301 (-1 = not called). */
+static int seen_wide = -1;
+static int spy_apply(int phy, const struct cfg *c)
+{
+    (void)phy; (void)c;
+    struct own_entry *e = own_by_port(0x0301);
+    seen_wide = e ? e->wide_pid : -2;
+    return 1;
+}
+
 static int fake_probe(const struct cfg *c, const struct own_entry *e,
                       pid_t pid, int idx, const struct he5_wide *want)
 {
@@ -321,6 +331,50 @@ int main(void)
             /* an existing receipt is never overwritten */
             assert(!vap_wide_readopt(&c, wr[1], m, wp[0], 42, &want, fake_probe));
             assert(wr[1]->wide_pid == (int)wp[1] && wr[1]->wide_ifindex == 41);
+            /* B1 (review): a slave re-adopted under its OLD journaled VLAN/BSSID
+             * must not keep that receipt when its own START then changes either:
+             * the apply must see no receipt (refused, cold start), not a reuse. */
+            {
+                struct cfg cc = c;
+                struct vap vp;
+                uint8_t body[OWN_START_MAX];
+                uint16_t bl = wr[1]->start_len;
+                uint16_t keepvlan = wr[1]->vlan;
+                uint8_t keepbss[6];
+                memcpy(body, wr[1]->start, bl);
+                memcpy(keepbss, wr[1]->bssid, 6);
+                cc.vap_auto = 1;
+                memset(&vp, 0, sizeof(vp));
+                memcpy(vp.bssid, keepbss, 6); vp.vlan = keepvlan; vp.freq = 5180;
+                seen_wide = -1;
+                assert(own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply) == 1);
+                assert(seen_wide == (int)wp[1]);         /* unchanged START: receipt kept */
+                vp.vlan = (uint16_t)(keepvlan + 5);
+                seen_wide = -1;
+                own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply);
+                assert(seen_wide == 0);                  /* VLAN changed: receipt dropped */
+                wr[1]->vlan = keepvlan; wr[1]->wide_pid = (int)wp[1]; wr[1]->wide_ifindex = 41;
+                vp.vlan = keepvlan; vp.bssid[5] ^= 0x55;
+                seen_wide = -1;
+                own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply);
+                assert(seen_wide == 0);                  /* BSSID changed: receipt dropped */
+                memcpy(wr[1]->bssid, keepbss, 6);
+            }
+            /* B2 (review): a kept wide row whose START differs from the applied
+             * one only in non-configuration bytes must carry the current body
+             * hash, or the next restart forgets the proof and refuses the master. */
+            {
+                struct own_entry *k = wr[1];
+                uint32_t cfg = k->applied_cfg_hash;
+                struct own_applied_identity id = k->applied_to;
+                k->applied_len = 1;
+                k->applied_hash = own_body_hash(k->start, k->start_len) ^ 0x5a5a;
+                vap_wide_mark_kept(k);
+                assert(k->applied_len == k->start_len);
+                assert(k->applied_hash == own_body_hash(k->start, k->start_len));
+                assert(k->applied_cfg_hash == cfg &&
+                       !memcmp(&k->applied_to, &id, sizeof(id)));   /* proof identity untouched */
+            }
             for (int i = 0; i < 3; i++) {
                 wr[i]->wide_pid = (int)wp[i];
                 wr[i]->wide_ifindex = 40 + i;

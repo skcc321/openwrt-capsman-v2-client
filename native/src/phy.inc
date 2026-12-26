@@ -1035,6 +1035,18 @@ static int vap_wide_readopt(const struct cfg *c, struct own_entry *e,
     return 0;
 }
 
+/* A kept wide row was proven by its configuration hash and live probe, not by
+ * byte equality: the manager repeats STARTs with differing non-configuration
+ * bytes.  own_note_start already stored the current body, so record its hash
+ * as applied; otherwise the next restart sees a body/hash mismatch, forgets
+ * the proof and refuses the healthy master.  The process identity, config
+ * hash and context stay those of the real apply. */
+static void vap_wide_mark_kept(struct own_entry *e)
+{
+    e->applied_len = e->start_len;
+    e->applied_hash = own_body_hash(e->start, e->start_len);
+}
+
 static int vap_pervap_in_rows(const char *name, struct own_entry **rows, int n)
 {
     for (int i = 0; i < n; i++)
@@ -1182,6 +1194,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
         struct own_entry *e = rows[pick];
         if (keep[pick]) {
             if (wide) {
+                vap_wide_mark_kept(e);
                 e->pid = keep[pick];
                 e->ifindex = e->wide_ifindex;
                 own_mirror(e);

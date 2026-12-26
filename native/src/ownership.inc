@@ -1824,6 +1824,12 @@ static int own_note_start(const struct cfg *c, int port, const uint8_t *body,
         e->vlan = vp->vlan;
         e->freq = vp->freq;
     }
+    /* A wide receipt proves the context journaled with the row (VLAN, BSSID).
+     * A START that changes either must not inherit it, or a re-adopted slave
+     * would be ACKed while hostapd keeps the old context: drop the receipt
+     * so the apply re-proves it (and refuses, needing a cold start). */
+    if (wide_apply && (e->vlan != previous.vlan || memcmp(e->bssid, previous.bssid, 6)))
+        e->wide_pid = e->wide_ifindex = 0;
     int same_body = body && len && len == e->start_len &&
                     len <= OWN_START_MAX && !memcmp(e->start, body, len);
     if (body && len && len <= OWN_START_MAX) {
