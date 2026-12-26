@@ -10,13 +10,22 @@ Legend:
 | Mark | Meaning |
 |---|---|
 | ✅ | implemented and measured (live, or live on the virtual bench where stated) |
-| 🟡 | partially implemented, lab-only, or implemented but not exercised end to end |
-| ➖ | not applicable / not exposed by RouterOS 7.25.1 (or the hardware); the CAP cannot implement it because nothing is provisioned |
+| 🟡 | partially implemented, lab-only, implemented but not exercised end to end, or inconclusive in the tested fixture |
+| ➖ | not exposed, not applicable, or no delta in the stated fixture; not proof of universal absence |
 | ❌ | a real CAP setting the manager actually sends, but this CAP does not implement |
 
 > Read this before assuming "CAPsMAN works": the provisioning path, WPA2-PSK,
-> SAE, PMF and WPA2-EAP are proven end to end. Many optional per-VAP knobs are
-> never sent to the CAP by RouterOS 7.25.1 and are marked ➖ rather than green.
+> SAE, PMF and WPA2-EAP are proven end to end. Many optional per-VAP knobs
+> showed no provisioning in the tested fixtures and are marked ➖ rather than green.
+
+The rows marked "CHR 7.25.1" below come from provisioning captures of a CHR
+with a virtual CAP (a "matched control" changes one setting against an
+otherwise identical profile and compares the provisioning messages and the
+agent's generated hostapd settings; "guest" means a disposable virtual
+machine). They show what the manager sends and what the agent renders, not RF
+behavior, and they do not update the older hardware results. Rows that keep
+"no TLV observed" were not re-checked. The raw captures are not published
+(they contain key material).
 
 ---
 
@@ -54,17 +63,16 @@ Legend:
 | `dtim-period` | ✅ live | `0x6016` TLV `0x24` (u32) written as `dtim_period=` in that BSS only |
 | `tx-power` (configuration) | 🟡 applied, driver pins it | manager sends `0x500b` TLV `0x61`; the agent calls `NL80211_CMD_SET_WIPHY` (`ret=0`). The reference mt76 driver keeps reporting 20 dBm for every value, so it is a no-op on this hardware |
 | `installation` | ➖ not provisioned | no TLV observed on the wire; not implemented (hostapd defaults) |
-| `tx-chains` | ➖ not provisioned | no TLV observed; radio chain count is the driver default |
-| `antenna-gain` | ➖ not provisioned | no TLV observed; not implemented |
-| `multicast-enhance` | ➖ not provisioned | no TLV observed; not implemented |
-| `qos-classifier` | ➖ not provisioned | no TLV observed; not implemented |
-| `beacon-interval` | ➖ not provisioned | no TLV observed; hostapd default beacon interval is used |
-| `distance` | ➖ not provisioned | no TLV observed; not implemented |
-| `frame-lifetime` | ➖ not provisioned | no TLV observed; not implemented |
-| `guard-interval` | ➖ not provisioned | no TLV observed; hostapd/HT defaults are used |
+| `chains`, `tx-chains` | 🟡 inconclusive | no normal START on the tested CHR/hwsim profiles; neither mask application nor the field's absence is proved |
+| `antenna-gain` | ❌ sent, not implemented | CHR 7.25.1 + virtual CAP: `0x500b` TLV `0x62`, changing from absent to the u32 value 6 |
+| `multicast-enhance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x8f` from 0 to 1 |
+| `qos-classifier` | ➖ no measured provisioning delta | CHR 7.25.1 + virtual CAP with a DSCP classifier set: provisioning is identical; not a datapath QoS test |
+| `beacon-interval` | ❌ sent, not implemented | CHR 7.25.1 changes `0x6016` TLV `0x23` from 100 to 500 (u32, big-endian); managed hostapd renderer does not set `beacon_int` |
+| `distance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x25` (u32, `5000` is sent as `0x4c4b40`); no proof of CAP-side timing application |
+| `frame-lifetime`, `guard-interval`, `hw-retries` | ➖ not found | not found in the audited 7.25.1 WiFi profile CLI argument positions; the wire was not measured |
 | `hw-protection-mode` | ➖ not provisioned | no TLV observed; not implemented |
-| `hw-retries` | ➖ not provisioned | no TLV observed; not implemented |
-| `max-clients` | ➖ not provisioned | no TLV observed; not implemented |
+| `max-clients` | 🟡 inconclusive | CHR 7.25.1: a guest run with `max-clients` set produced no generated `max_num_sta`; the provisioning messages were not compared, so an ignored TLV would look the same; admission with two stations not tested |
+| Frequency lists, `skip-dfs-channels` | 🟡 CHR 7.25.1: list failed in guest; DFS policy not tested | two individually usable non-DFS frequencies, used together as a list, returned the generic error `0x6012` without a matching START. A DFS-capable selection did not reach a working state with either `skip-dfs-channels` value in the guest. No CAC/radar verdict |
 
 ## `security` settings
 
@@ -81,7 +89,8 @@ Legend:
 | `wpa2-eap` / 802.1X / RADIUS | ✅ **live** | `sec-eap` (wpa2-eap, peap, ccmp) + FreeRADIUS 3.2.8 on 10.0.0.3 (`captest`); CAP writes `wpa_key_mgmt=WPA-EAP`, `ieee80211w=1`, `external_rsn_auth=1` (patch `9999a` allows AKM 1/5); station `authorized: yes`, RADIUS logs the user, ping 3/3 0% loss (F53). The earlier `invalid Message-Authenticator` failure was a duplicate/stale RADIUS entry, since fixed |
 | `wpa-psk-sha256` | ➖ not exercised | RouterOS 7.25.1 has no SHA256-only security value to select; the CAP parses AKM 6 but the path is not exercised |
 | `wps` | ➖ not exposed | CAPsMAN v2 does not provision WPS to the CAP |
-| `ft` / 802.11r | 🟡 CAP-side ready | `rsn_decide.h` handles AKM 3/4 and MDID, but 7.25.1 sends no MDE (F61) |
+| `ft`, `ft-over-ds`, `ft-mobility-domain` | 🟡 manager IE only; FT-PSK failed | In CHR 7.25.1 the Mobility Domain IE (ID 54) inside `0x6016` TLV `0x04` changes with FT, domain and over-DS. In a matched guest control hostapd rejected FT-PSK with external RSN auth, and an FT-SAE profile rendered ordinary SAE. `rsn_decide.h` parses AKM 3/4 and the mobility domain. No FT association proved. |
+| `sae-pwe`, SAE thresholds and groups | 🟡 CHR 7.25.1: no negotiated result | In a matched control the accepted H2E value changed the START IE blob but not rendered `sae_pwe=2`; tested threshold/group values did not change matched CREATEVAP/START. |
 
 ## `datapath` settings
 
@@ -94,6 +103,7 @@ Legend:
 | multi-passphrase / PPSK | ➖ not available | RouterOS 7.25.1 exposes only a `multi-passphrase-group` boolean (no passphrase-group object), so there is nothing to provision; per-station keys are manager-side anyway |
 | `bridge`, `interface`, `interface-list` | ➖ not provisioned | the CAP derives the bridge from `vlan-id`; no such TLV is sent |
 | `local-forwarding` | ➖ not applicable | not a separate CAPsMAN v2 setting here; the supported equivalent is `traffic-processing=on-cap`, and CAPsMAN v2 never sends the PSK |
+| Client Isolation (`client-isolation`) | ➖ no delta on the tested `on-cap` path | A matched CHR 7.25.1 control showed no CREATEVAP/START delta and `ap_isolate=0`. Do not rely on this flag for same-BSS policy or infer controller-tunnel behavior from this test. |
 | `client-to-client-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 | `.1x-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 
@@ -110,7 +120,7 @@ Legend:
 | `upgrade-policy` | ➖ not exposed | CAPsMAN v2 provisions no CAP firmware upgrade to this client |
 | ACL / `access-list` | ✅ **live (manager-side)** | `access-list action=reject` (all) → station cannot associate (`NOT CONNECTED`); removing it → `authorized: yes`, ping 3/3 0%. The manager filters before the CAP, so no CAP change is needed |
 | 802.11k steering hints | ✅ **live on a virtual station** | `CAPAGENT_RRM=1` advertises the RM element, patch `9999f` relays the station's Beacon Report as `0x2018`, `9999i` keeps the short RM IE: `rrm-capa=0x70`, `Beacon report token 1`, `0x2018 action len=235` (F69/F71). The Intel 3168 still drops the RM IE |
-| 802.11v / BTM | ✅ **live on the virtual bench** | a steering group + `CAPAGENT_FAKE_RSSI=-80` makes the manager send a BTM Request (`0x2019 action len=49`); patch `9999j` relays the BTM Response (`0x2018 action len=29`) (F67). RouterOS 7.25.1 sends no FT MD |
+| 802.11v / BTM | ✅ **live on the virtual bench** | a steering group + `CAPAGENT_FAKE_RSSI=-80` makes the manager send a BTM Request (`0x2019 action len=49`); patch `9999j` relays the BTM Response (`0x2018 action len=29`) (F67). With FT enabled RouterOS 7.25.1 does send a Mobility Domain IE (see the `ft` row); an FT association is not proved |
 | 6 GHz | ✅ virtual radio (no 6 GHz on the Xiaomi) | `mac80211_hwsim` at 5955: one radio + a **normal provisioning rule** (master + 3 `slave-configurations`, no static interfaces) at **160 MHz** (`6ghz-ax`, SAE+PMF); the manager derives `cap-wifiN-virtual1/2/3`, all four BSSes `AP-ENABLED`, a station `authorized: yes` on the master and each virtual, 20/40/80/160 pass, one hostapd per VAP (F91, AG54). 320 MHz EHT is encoded (`op_class=137`, `ieee80211be=1`, `eht_oper_chwidth=9`) and manager-accepted; real RF is untested (F89). The Xiaomi has no 6 GHz hardware; use a 6E/7 board (`docs/HARDWARE-6GHZ-MLO-PLAN.md`) |
 | MLO / EHT multi-link | ➖ not implemented | no MLD is established; the Deco BE65 stays read-only |
 | Sniffer (`/tool sniffer` over CAPsMAN) | ➖ not exposed | no sniffer provisioning reaches the CAP |
