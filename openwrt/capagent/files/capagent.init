@@ -25,6 +25,16 @@ PREFLIGHT=/usr/sbin/capagent-preflight
 CONF=/etc/cap/capagent.conf
 MULTI_CONF=/etc/cap/identities.conf
 
+# The OpenWrt country of the first radio that has one (empty when none).
+uci_country() {
+	local r c
+	for r in $(uci -q show wireless 2>/dev/null |
+		   sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+		c=$(uci -q get "wireless.$r.country")
+		[ -n "$c" ] && { printf '%s' "$c"; return; }
+	done
+}
+
 # Options shared by every instance.  Values from capagent.conf are plain
 # tokens (no spaces); installed paths never contain spaces.
 common_args() {
@@ -64,9 +74,11 @@ common_args() {
 	[ "${DATAPATH_BRIDGE:-no}" = yes ] && printf '%s\n' --datapath-bridge
 	[ -n "${BCAST:-}" ] && printf '%s\n' --bcast "${BCAST}"
 	[ -n "${VAP_MTU:-}" ] && printf '%s\n' --vap-mtu "${VAP_MTU}"
-	# CAPsMAN v2 does not deliver a regulatory country; hostapd needs one
-	# for 5 GHz AP channels (especially in a zero-local-config boot).
-	[ -n "${COUNTRY:-}" ] && printf '%s\n' --country "${COUNTRY}"
+	# The manager sends the country (0x500b) and wins; this is only the LOCAL
+	# fallback for a cold start or an offline AP: COUNTRY= if set (explicit
+	# operator override), else the OpenWrt value (wireless.radioN.country).
+	local cc="${COUNTRY:-$(uci_country)}"
+	[ -n "$cc" ] && printf '%s\n' --country "$cc"
 	# W36: in-CAP MLME (no hostapd) for one manager-provisioned VAP.
 	[ "${MLME:-no}" = yes ] && printf '%s\n' --mlme
 	[ -n "${MLME_PORT:-}" ] && printf '%s\n' --mlme-port "${MLME_PORT}"

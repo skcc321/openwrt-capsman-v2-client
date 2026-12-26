@@ -8,7 +8,13 @@ Where the AP's regulatory country comes from (`native/src/country.inc`):
    can differ and change), translated through a full ISO 3166-1 table and requested from the kernel
    (`nl80211 REQ_SET_REG`) before the BSS starts; a change is requested the same way. **The manager wins.** A
    `0x500b` without the TLV changes nothing.
-2. **The local value** (`--country`, `COUNTRY=` in `capagent.conf`), as before, while the manager has sent none.
+2. **The local value**, only while the manager has sent none (cold start before the manager is reachable, offline
+   fallback, factory reset): `COUNTRY=` in `capagent.conf` if set (explicit operator override of the fallback), else
+   `wireless.radioN.country` of OpenWrt (the first radio that has one). The packaged `capagent.conf` no longer ships
+   `COUNTRY=GR`. `capagent.conf` is a conffile: a copy the operator modified is kept on upgrade (and a `COUNTRY=GR` in it
+   keeps acting as the explicit local override), an unmodified copy is replaced by the new default, so a unit that relied
+   on the old `GR` and has no `wireless.radioN.country` ends up with no country. The manual-install
+   `native/deploy/capagent.init` has no UCI fallback: set `COUNTRY=` there.
 3. **Neither:** no country. A `0x6016` START on 5 GHz or 6 GHz, or one that names no channel when the VAP has no earlier
    channel, is refused with a log line. 2.4 GHz is not gated. The world domain `00` of the OpenWrt 25.12 wireless-regdb
    does not mark 5170-5250 NO-IR, so gating every 5/6 GHz START is the chosen, stricter rule. There is no built-in
@@ -35,6 +41,9 @@ Details:
   `conflict` line in the status file.
 * A manager value lives in memory for the process lifetime: after an agent restart the local value is in force until
   the manager's next `0x500b`.
+* At the start of every connection attempt, before the manager is reachable, the country in force (the local value on
+  a cold start) is requested from the kernel (not in legacy mode, and only when it differs from the last accepted
+  request): an AP that cannot reach its manager is expected to show its fallback country in `iw reg get`.
 * Status: `cat /var/run/capagent-country` (`global`, `requested`, then radio0 and every radio with a manager state:
   manager, local, effective, source). One file per instance (`.<tag>` suffix with `CAPAGENT_RUN_TAG`).
 * While netifd owns the BSSes (legacy mode) a manager value is recorded and reported but never requested from the
@@ -68,7 +77,8 @@ overrides a correct local value.
 ## Validation status
 
 Host tests: `native/tests/test_country.c` (`make -C native country-test`, decision logic with a replaced nl80211 sender;
-the `vap_provision` call site of the START gate is not exercised by it).
+the `vap_provision` call site of the START gate is not exercised by it) and `tests/test-openwrt-country-init.sh`
+(init fallback, by hand).
 
 Hardware: one IPQ5018 + QCN6122 AP (a single unit) running an OpenWrt 25.12.7 image built from the fork's release
 train, which contains this logic **plus other, unmerged commits**, with a RouterOS 7.25.1 CHR manager in a lab; the
@@ -76,6 +86,7 @@ production controller was not used. This exact series was not run on hardware.
 
 | Check | Result |
 | --- | --- |
+| Offline cold start, local `UA`, manager unreachable | PASS: status `source=local`, `iw reg get` global and both self-managed phys `UA` (they showed `US` before) |
 | Manager country `UA` (profile) | PASS: status `source=manager`, global and both phys `UA`, 5 GHz channel list follows `UA` |
 | Manager changed `UA` -> `DE` -> `UA` while running (local value `UA`) | PASS: picked up at the next `0x500b`, `WARNING ... differs from the local UA: the manager wins` logged for `DE`, the domain re-requested each time. The change is a CAP-wide re-provision: every BSS is recreated |
 | 5 GHz VHT80 under `UA` (`5ghz-ac` profile) | PASS: 8/8 BSS, client VHT-MCS 9, 2 streams, 80 MHz |

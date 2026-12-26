@@ -162,6 +162,15 @@ static int vap_set_regdomain(void)
     return rc;
 }
 
+/* Start of every connection attempt, before the manager is even reachable: request the country
+ * in force (the local fallback, or a manager value kept from an earlier session) and refresh the
+ * status file.  This is what makes an offline cold start show the fallback in `iw reg get`. */
+static void cc_session_start(void)
+{
+    vap_set_regdomain();
+    cc_status_write();
+}
+
 /* Decode TLV 0x4a of one 0x500b into the radio's state.  Records and reports only; asking
  * the kernel is cc_handle_provision().  A body without the TLV changes nothing. */
 static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)

@@ -112,6 +112,7 @@ static int run_once(struct cfg *c)
      * netdev/hostapd behaviour depends on it. */
     wl_classify(c);
     if (g_stopping) goto out;
+    cc_session_start();          /* local fallback country, also with no manager (country.inc) */
     cap_reset_session();
     c->manager = choose_manager(c, mgr, sizeof(mgr));
     if (g_stopping) goto out;
