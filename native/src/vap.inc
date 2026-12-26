@@ -29,10 +29,14 @@
 
 #define VAP_CONF_DIR "/tmp"
 
-/* Regulatory country for hostapd.  CAPsMAN v2 does not deliver it in 0x500b or
- * 0x6016, so it is a CAP setting (--country / COUNTRY= in the config).  Empty
- * means "do not program a country": 5 GHz will then only come up if something
- * else already set the regdomain. */
+/* Regulatory country for hostapd, from the CAP setting (--country / COUNTRY=
+ * in the config).  Empty means "do not program a country": 5 GHz will then
+ * only come up if something else already set the regdomain.
+ *
+ * RouterOS 7.25.1 does send the profile country: every 0x500b observed
+ * carries it as TLV 0x4a (u32 big-endian, ISO 3166-1 numeric code); the 2.4 GHz
+ * 0x6016 does not.  This agent does not read it for the regulatory domain; the
+ * CAP value above is what is programmed. */
 static const char *g_vap_country;
 
 static int vap_hostapd_pid(const char *ifname);
