@@ -143,6 +143,35 @@ static int cap_start_blocks_ax5(const uint8_t *body, size_t len, int port)
     return wide && p != len;
 }
 
+/* CHR 7.25.1 START carries the configured beacon interval as a BE u32.
+ * The managed hostapd renderer uses its 100 TU default. Do not advertise
+ * support until the shared-radio timing and replay behavior are verified. */
+static void cap_note_beacon_interval(uint16_t port, const uint8_t *body,
+                                     uint16_t len, int nradios)
+{
+    enum { UNSEEN, NUMERIC, BAD_LENGTH };
+    static struct {
+        uint32_t sample;
+        uint8_t kind;
+    } last[MAX_RADIOS][256];
+    unsigned phy = port >> 8, vap = port & 0xff;
+    if (phy >= MAX_RADIOS || (int)phy >= nradios) return;
+    const uint8_t *value;
+    uint16_t size;
+    if (!find_el(body, len, 0x23, &value, &size)) return;
+    uint8_t kind = size == 4 ? NUMERIC : BAD_LENGTH;
+    uint32_t sample = kind == NUMERIC ? rd32(value) : size;
+    if (last[phy][vap].kind == kind && last[phy][vap].sample == sample) return;
+    last[phy][vap].kind = kind;
+    last[phy][vap].sample = sample;
+    if (kind == BAD_LENGTH)
+        fprintf(stderr, "profile: port=0x%04x ignored: beacon-interval (unexpected length %u)\n",
+                port, size);
+    else if (sample != 100)
+        fprintf(stderr, "profile: port=0x%04x ignored: beacon-interval=%u (not implemented)\n",
+                port, sample);
+}
+
 static void cap_handle_start(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
                              uint16_t port, const uint8_t *body, uint16_t len,
                              const struct cfg *c,
@@ -180,6 +209,7 @@ static void cap_handle_start(mbedtls_ssl_context *ssl, const uint8_t hdr[10],
         if (find_el(body, len, 0x48, &iv, &il) && il == 4)
             mgmt_vap_add((int)rd32(iv));
     }
+    cap_note_beacon_interval(port, body, len, c->nradios);
     if (provision(port, body, len, c) <= 0 && wide) {
         fprintf(stderr, "RX 0x6016 port=0x%04x: wide BSS not verified; no ACK\n", port);
         return;

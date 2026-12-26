@@ -1002,8 +1002,46 @@ static void manager_country_test(void)
     puts("manager country drives the HE gate and the 5 GHz START: PASS");
 }
 
+static int unsupported_beacon_interval_test(void)
+{
+    /* 6016/0023 from d/cfg-beacon-500, isolated from other IEs. */
+    const uint8_t custom[] = {0, 0x23, 0, 4, 0, 0, 0x01, 0xf4};
+    const uint8_t standard[] = {0, 0x23, 0, 4, 0, 0, 0, 100};
+    const uint8_t malformed[] = {0, 0x23, 0, 2, 'x', 'y'};
+    const uint8_t hdr[10] = {0};
+    const struct cfg c = {.nradios = 1};
+    FILE *capture = tmpfile();
+    assert(capture);
+    int saved = dup(STDERR_FILENO);
+    assert(saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    cap_handle_start(NULL, hdr, 0, standard, sizeof(standard), &c, no_rf, no_wire);
+    cap_handle_start(NULL, hdr, 0, custom, sizeof(custom), &c, no_rf, no_wire);
+    cap_handle_start(NULL, hdr, 0, custom, sizeof(custom), &c, no_rf, no_wire);
+    cap_handle_start(NULL, hdr, 1, custom, sizeof(custom), &c, no_rf, no_wire);
+    cap_handle_start(NULL, hdr, 0, malformed, sizeof(malformed), &c, no_rf, no_wire);
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(capture);
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, capture);
+    buf[n] = 0;
+    fclose(capture);
+    if (strcmp(buf,
+        "profile: port=0x0000 ignored: beacon-interval=500 (not implemented)\n"
+        "profile: port=0x0001 ignored: beacon-interval=500 (not implemented)\n"
+        "profile: port=0x0000 ignored: beacon-interval (unexpected length 2)\n")) {
+        fprintf(stderr, "unsupported beacon-interval: missing or unexpected diagnostics: %s\n", buf);
+        return 1;
+    }
+    puts("unsupported beacon-interval diagnostics: PASS");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "profile-warning-test"))
+        return unsupported_beacon_interval_test();
     if (argc > 1) return fixture_iw(argc, argv);
     assert(!unsetenv("M1_FIXTURE"));
     assert(!unsetenv("CAPAGENT_BAND6"));
