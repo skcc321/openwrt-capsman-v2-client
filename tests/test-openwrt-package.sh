@@ -43,6 +43,7 @@ want 755 etc/init.d/capagent
 # etc/init.d/capagent runs this wait-and-exec wrapper only if it is installed.
 want 755 usr/sbin/capagent-preflight
 want 600 etc/cap/capagent.conf
+want 755 usr/sbin/capagent-uci-cleanup
 want 755 etc/uci-defaults/98-cap-dhcp138
 want 755 etc/uci-defaults/99-cap-firewall
 want 755 etc/udhcpc.user.d/99-cap-dhcp138
@@ -59,4 +60,20 @@ cmp -s "$root/openwrt/capagent/files/capagent-preflight" \
 	echo "FAIL installed preflight differs from files/capagent-preflight"
 	fail=1
 }
+# prerm must run the cleanup on removal only: not on upgrade, not in an image build.  Run the
+# real prerm text from the Makefile (make's $$ unescaped) with the cleanup replaced by a stub.
+sed -n '/^define Package\/capagent\/prerm/,/^endef/p' "$root/openwrt/capagent/Makefile" |
+	sed '1d;$d' | sed 's/\$\$/$/g' > "$tmp/prerm.sh"
+printf '#!/bin/sh\ntouch "%s/cleanup-ran"\n' "$tmp" > "$tmp/stub-cleanup"
+chmod +x "$tmp/stub-cleanup"
+sed -i "s|/usr/sbin/capagent-uci-cleanup|$tmp/stub-cleanup|" "$tmp/prerm.sh"
+prerm_ran() { # <env assignment...> -> 0 when the cleanup ran
+	rm -f "$tmp/cleanup-ran"
+	env -u IPKG_INSTROOT -u PKG_UPGRADE "$@" sh "$tmp/prerm.sh" >/dev/null 2>&1
+	[ -e "$tmp/cleanup-ran" ]
+}
+grep -q 'stub-cleanup' "$tmp/prerm.sh" || { echo "FAIL prerm does not call capagent-uci-cleanup"; fail=1; }
+prerm_ran FOO=1 || { echo "FAIL prerm: cleanup did not run on removal"; fail=1; }
+prerm_ran PKG_UPGRADE=1 && { echo "FAIL prerm: cleanup ran on upgrade"; fail=1; }
+prerm_ran IPKG_INSTROOT=/tmp/root && { echo "FAIL prerm: cleanup ran in an image build"; fail=1; }
 exit $fail
