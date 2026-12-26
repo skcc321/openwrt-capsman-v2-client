@@ -359,6 +359,20 @@ int main(void)
                 own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply);
                 assert(seen_wide == 0);                  /* BSSID changed: receipt dropped */
                 memcpy(wr[1]->bssid, keepbss, 6);
+                /* the manager's address changed while own_mirror() left vp->bssid at the
+                 * journaled one (agent restart): the effective BSSID is mgr_bssid */
+                wr[1]->wide_pid = (int)wp[1]; wr[1]->wide_ifindex = 41;
+                memcpy(vp.bssid, keepbss, 6);
+                memcpy(vp.mgr_bssid, keepbss, 6);
+                seen_wide = -1;
+                own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply);
+                assert(seen_wide == (int)wp[1]);         /* manager address == journal: kept */
+                vp.mgr_bssid[5] ^= 0x33;
+                seen_wide = -1;
+                own_note_start(&cc, 0x0301, body, bl, &vp, 41, 1, spy_apply);
+                assert(seen_wide == 0);                  /* manager address changed: dropped */
+                assert(!memcmp(wr[1]->bssid, vp.mgr_bssid, 6));  /* and the row carries it */
+                memcpy(wr[1]->bssid, keepbss, 6);
             }
             /* B2 (review): a kept wide row whose START differs from the applied
              * one only in non-configuration bytes must carry the current body

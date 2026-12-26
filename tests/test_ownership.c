@@ -31,6 +31,7 @@ struct vap {
     int used, rid, wid;
     uint16_t vlan;
     uint8_t bssid[6];
+    uint8_t mgr_bssid[6];
     int ifindex;
     char ifname[32];
     int l2fd, extfd;

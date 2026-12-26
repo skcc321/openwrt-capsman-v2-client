@@ -1820,7 +1820,12 @@ static int own_note_start(const struct cfg *c, int port, const uint8_t *body,
     if (ifindex > 0)
         e->ifindex = ifindex;
     if (vp) {
-        memcpy(e->bssid, vp->bssid, 6);
+        /* The wide hostapd runs on the manager's address (vap_pervap_addr), and
+         * vp->bssid may only echo the journaled one (own_mirror), so a changed
+         * manager address must be what the row, and the receipt check below,
+         * see. */
+        static const uint8_t zero[6];
+        memcpy(e->bssid, wide_apply && memcmp(vp->mgr_bssid, zero, 6) ? vp->mgr_bssid : vp->bssid, 6);
         e->vlan = vp->vlan;
         e->freq = vp->freq;
     }
