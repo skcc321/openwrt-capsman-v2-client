@@ -241,7 +241,7 @@ static void vap_write_channel(FILE *f, uint32_t freq, int wcode, int eht_ok)
      * written for a DFS primary.  The stock OpenWrt hostapd already ships
      * this option (300-noscan.patch) and netifd sets ht_coex=0. */
     if (width >= 80 && !vap_is_dfs_chan(chan)) fprintf(f, "noscan=1\n");
-    /* Regulatory domain is set once by vap_set_regdomain(); per-BSS
+    /* Regulatory domain is requested by vap_set_regdomain(); per-BSS
      * country_code stalls in COUNTRY_UPDATE.  11d/11h are only needed for
      * DFS channels. */
     if (cc_global() && vap_is_dfs_chan(chan))
@@ -884,7 +884,7 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
     if (wl_legacy()) return;
     int phy = (port >> 8) & 0xff;
     int vapid = port & 0xff;
-    vap_set_regdomain();
+    int reg_rc = vap_set_regdomain();
     if (phy >= MAX_RADIOS || vapid > 15) {
         fprintf(stderr, "vap: 0x6016 for invalid port 0x%04x, ignored\n", port);
         fflush(stderr);
@@ -902,14 +902,28 @@ static void vap_provision(int port, const uint8_t *body, uint16_t len,
      * chansel), so take the start value for both the VAP and the relay. */
     const uint8_t *scv = NULL, *sfv = NULL;
     uint16_t scl = 0, sfl = 0;
+    uint32_t sf = 0;
     if (find_el(body, len, 0x0a, &scv, &scl) &&
         find_el(scv, scl, 0x0b, &sfv, &sfl) && sfl == 4) {
-        uint32_t sf = rd32(sfv);
-        if (sf >= 2000 && sf <= 7125) {
-            struct vap *sv = &g_vap[phy % MAX_RADIOS][vapid];
-            sv->freq = sf;
-            vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
-        }
+        sf = rd32(sfv);
+        if (sf < 2000 || sf > 7125) sf = 0;
+    }
+
+    /* Fail closed: a 5/6 GHz START needs a country (manager or local), see country.inc.
+     * Decided on the channel this START names, else the VAP's last one, before any VAP
+     * state changes.  The reply to the manager is unchanged by a refusal (as for every earlier
+     * refusal here). */
+    uint32_t gf = sf ? sf : vp->freq;
+    const char *why = cc_start_refusal(phy, gf, 1, reg_rc);
+    if (why) {
+        fprintf(stderr, "vap: 0x6016 port 0x%04x freq %u refused: %s\n", port,
+                (unsigned)gf, why);
+        fflush(stderr);
+        return;
+    }
+    if (sf) {
+        vp->freq = sf;
+        vchan_set((uint16_t)port, sf, 1, band_code_for_freq(sf));
     }
 
     char ifname[32];

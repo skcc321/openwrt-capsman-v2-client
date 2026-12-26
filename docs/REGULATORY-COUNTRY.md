@@ -9,6 +9,20 @@ Where the AP's regulatory country comes from (`native/src/country.inc`):
    (`nl80211 REQ_SET_REG`) before the BSS starts; a change is requested the same way. **The manager wins.** A
    `0x500b` without the TLV changes nothing.
 2. **The local value** (`--country`, `COUNTRY=` in `capagent.conf`), as before, while the manager has sent none.
+3. **Neither:** no country. A `0x6016` START on 5 GHz or 6 GHz, or one that names no channel when the VAP has no earlier
+   channel, is refused with a log line. 2.4 GHz is not gated. The world domain `00` of the OpenWrt 25.12 wireless-regdb
+   does not mark 5170-5250 NO-IR, so gating every 5/6 GHz START is the chosen, stricter rule. There is no built-in
+   default country in the source or in the shipped configuration.
+
+START gate details:
+
+* A 5/6 GHz START is refused when the kernel request failed, and when the radio's country is not the last request the
+  kernel accepted (radios with different manager countries share one kernel domain). After an unreadable manager code,
+  and while no radio has a readable manager value, no new global request is made, so another radio is refused only if
+  its country is not the last accepted request.
+* The reply to the manager does not change when a START is refused (as for every other refusal in this path). A refused
+  `0x6016` is dropped, not deferred: nothing is stored to replay when a country becomes known, so recovery needs a new
+  START, and settings that START carried for an already running BSS (for example security) are not applied.
 
 Details:
 
@@ -41,5 +55,28 @@ overrides a correct local value.
 * The request to the kernel is acknowledged when accepted, not when applied. A domain changed later by another process
   is not re-requested.
 * The kernel regdomain is global, so several instances with different managers still compete.
-* The effect of a changed country on a running BSS is whatever the driver does.
+* Only new STARTs are gated: a BSS that already runs is not stopped when its radio's manager code later turns unknown,
+  and the effect of a changed country on a running BSS is whatever the driver does.
+* A START does not wait for `iw reg get` to show the country: the request is acknowledged when accepted, not when
+  applied. A code the installed wireless-regdb does not know may be acknowledged without changing the domain; that case
+  was not tested and the gate would not catch it.
+* The gate is in the `0x6016` handler (`vap_provision`), the only place a BSS is started for a manager request; a
+  hostapd that dies later is restarted by the existing supervision without a new decision. A START that names no
+  channel is judged on the VAP's previous channel.
 * Measured only on RouterOS 7.25.1 (CHR); not on other versions or on a production manager.
+
+## Validation status
+
+Host tests: `native/tests/test_country.c` (`make -C native country-test`, decision logic with a replaced nl80211 sender;
+the `vap_provision` call site of the START gate is not exercised by it).
+
+Hardware: one IPQ5018 + QCN6122 AP (a single unit) running an OpenWrt 25.12.7 image built from the fork's release
+train, which contains this logic **plus other, unmerged commits**, with a RouterOS 7.25.1 CHR manager in a lab; the
+production controller was not used. This exact series was not run on hardware.
+
+| Check | Result |
+| --- | --- |
+| Manager country `UA` (profile) | PASS: status `source=manager`, global and both phys `UA`, 5 GHz channel list follows `UA` |
+| Manager changed `UA` -> `DE` -> `UA` while running (local value `UA`) | PASS: picked up at the next `0x500b`, `WARNING ... differs from the local UA: the manager wins` logged for `DE`, the domain re-requested each time. The change is a CAP-wide re-provision: every BSS is recreated |
+| 5 GHz VHT80 under `UA` (`5ghz-ac` profile) | PASS: 8/8 BSS, client VHT-MCS 9, 2 streams, 80 MHz |
+| Neither source (`wireless.radioN.country` deleted, no manager) | status PASS (`global=none`, nothing requested). The START refusal itself is covered by host tests only: on RouterOS 7.25.1 unsetting the profile country made the manager send `LV`, so this case could not be produced with a reachable manager |

@@ -11,7 +11,7 @@
  *      7.25.1: docs/REGULATORY-COUNTRY.md).  It is decoded per radio
  *      (profiles can differ and change at runtime) and wins over the local value.
  *      A code that is malformed or not in the table fails that radio CLOSED: the
- *      local value does not rescue it, because the owner chose central control and
+ *      local value does not rescue it, because by design the manager is authoritative and
  *      a manager that names a country we cannot read is not a manager that names
  *      none.
  *   2. the LOCAL value (g_vap_country: --country, which the init script fills
@@ -19,7 +19,9 @@
  *      used while no manager value was received (cold start, offline fallback,
  *      factory reset).  A manager value is kept in memory for the process
  *      lifetime; a restart is a cold start again.
- *   3. neither: no country is requested (the kernel keeps its own domain).
+ *   3. neither: no country.  5 GHz and 6 GHz START refuse; 2.4 GHz is not gated.  A START that
+ *      names no channel at all is gated like 5 GHz (2.4 GHz cannot be shown).
+ *      cc_start_refusal() owns the rule.
  *
  * There is no built-in default country anywhere.  The kernel regdomain is one
  * global setting (a self-managed phy has its own; both followed the request on the
@@ -28,8 +30,9 @@
  * manager values disagree are reported as a conflict in the status file.  After
  * an unknown manager code the local value is not requested globally either.
  * What is requested is not what is in force: the kernel applies it
- * asynchronously.  A BSS that already runs is not stopped when its radio's
- * manager code later turns unknown. */
+ * asynchronously (a START does not wait for `iw reg get` to show it).  Only new STARTs are
+ * gated: a BSS that already runs is not stopped when its radio's manager code later turns
+ * unknown. */
 
 #include "iso3166.inc"
 
@@ -121,6 +124,26 @@ static const char *cc_global(void)
     return unknown ? NULL : cc_local();
 }
 
+/* May a 0x6016 START on `freq` proceed?  NULL: yes.  Otherwise the reason, for the log.
+ * 2.4 GHz is never gated; a START that names no channel at all (freq 0) is gated like 5 GHz
+ * because 2.4 GHz cannot be shown.  `check_request`: this START itself asked the kernel
+ * (reg_rc is that request's result), so the country in force for the radio must be the one
+ * just accepted: a failed request, or radios that disagree (the domain is global), refuse. */
+static const char *cc_start_refusal(int phy, uint32_t freq, int check_request, int reg_rc)
+{
+    if (freq && freq < 4900) return NULL;
+    const char *cc = cc_for_radio(phy);
+    if (!cc)
+        return "no regulatory country for this radio (its manager code is unreadable, or the "
+               "manager sent none and there is no local COUNTRY)";
+    if (!check_request) return NULL;
+    if (reg_rc) return "the regulatory domain request failed";
+    if (strcmp(g_cc_applied, cc))
+        return "this radio's country is not the one requested from the kernel (radios "
+               "disagree, or a manager code is unreadable on another radio)";
+    return NULL;
+}
+
 /* Request the global country once per value; a failed request is retried on the next call.
  * Returns 0 or the negative errno of a failed request.  0 also means "nothing was
  * requested" (no country, the same value as before, or netifd owns the BSSes and the
@@ -169,8 +192,8 @@ static int cc_note_provision(int phy, const uint8_t *body, uint16_t len)
         else if (a2)
             printf("country: radio%d manager country %s (ISO %u)\n", phy, a2, r->num);
         else
-            fprintf(stderr, "country: radio%d manager country code %u is %s: this radio "
-                    "gets no manager country (fail closed: the local value is not used)\n", phy, r->num,
+            fprintf(stderr, "country: radio%d manager country code %u is %s: new 5/6 GHz STARTs "
+                    "stay refused for this radio (fail closed)\n", phy, r->num,
                     l == 4 ? "not an ISO 3166-1 code" : "not a 4-byte value");
         fflush(stdout);
         cc_status_write();
