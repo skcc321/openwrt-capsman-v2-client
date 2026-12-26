@@ -29,7 +29,20 @@ static void reset(const char *local)
     sent_n = 0;
     send_rc = 0;
     g_cc_applied[0] = 0;
+    g_cc_restored = 0;
+    g_cc_seq = 0;
     unlink(CC_STATUS_FILE);
+}
+
+/* a new process: everything in memory is gone, the tmpfs status file stays */
+static void restart(const char *local)
+{
+    memset(&g_cc, 0, sizeof(g_cc));
+    g_vap_country = local;
+    g_cc_applied[0] = 0;
+    g_cc_restored = 0;
+    g_cc_seq = 0;
+    sent_n = 0;
 }
 
 /* synthetic 0x500b body: radio MAC, optional country, an unrelated TLV after it */
@@ -342,6 +355,55 @@ static void session_start_test(void)
     puts("session start requests the local fallback (offline cold start): PASS");
 }
 
+static void restart_test(void)
+{
+    /* SIGKILL / crash: the manager country was only in memory, so the restart used the local value\n     * (or none) until the next 0x500b: AX rows (and D1 wide readopt) depended on it. The last\n     * manager value is now read back from the tmpfs status file, and the next 0x500b still wins. */
+    reset(NULL);
+    note(0, 276); note(1, 276);                 /* manager: DE, no local value at all */
+    restart(NULL);
+    cc_session_start();
+    assert(streq(cc_for_radio(0), "DE") && streq(cc_for_radio(1), "DE"));
+    assert(sent_n == 1 && streq(sent[0], "DE"));
+    assert(!blocked(0, 5180));
+    /* local differs from the manager: the restart must not move the kernel to the local value */
+    reset("UA");
+    note(0, 276);
+    sent_n = 0;
+    restart("UA");
+    cc_session_start();
+    assert(streq(cc_for_radio(0), "DE") && sent_n == 1 && streq(sent[0], "DE"));
+    assert(strstr(status_text(), "radio0 manager=DE local=UA effective=DE source=manager MISMATCH"));
+    /* the first 0x500b of the new process replaces the restored value */
+    note(0, 804);
+    assert(streq(cc_for_radio(0), "UA"));
+    /* restored once per process, not on every connection attempt */
+    cc_session_start();
+    assert(streq(cc_for_radio(0), "UA"));
+    /* two radios, different countries: the most recently changed one stays global */
+    reset(NULL);
+    note(0, 276); note(1, 804);
+    restart(NULL);
+    cc_session_start();
+    assert(streq(cc_for_radio(0), "DE") && streq(cc_for_radio(1), "UA") && streq(sent[0], "UA"));
+    /* an unreadable manager code is not restored as a country; garbage in the file is ignored */
+    reset("UA");
+    note(0, 9999);
+    restart("UA");
+    cc_session_start();
+    assert(!cc_for_radio(0));
+    FILE *f = fopen(CC_STATUS_FILE, "w");
+    fputs("global=XX requested=XX\nradio0 manager=d3 local=UA effective=d3 source=manager\nradio9 manager=DE x\n", f);
+    fclose(f);
+    restart("UA");
+    cc_session_start();
+    assert(streq(cc_for_radio(0), "UA") && streq(cc_source(0), "local"));
+    /* no status file (reboot clears tmpfs): a cold start, local value only */
+    reset("UA");
+    cc_session_start();
+    assert(streq(cc_source(0), "local"));
+    puts("restart keeps the last manager country (status file in tmpfs): PASS");
+}
+
 int main(void)
 {
     table_test();
@@ -359,6 +421,7 @@ int main(void)
     legacy_and_range_test();
     start_refusal_test();
     session_start_test();
+    restart_test();
     unlink(CC_STATUS_FILE);
     puts("ALL country tests: PASS");
     return 0;

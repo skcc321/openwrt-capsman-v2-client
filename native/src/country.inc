@@ -6,7 +6,7 @@
  * and does not know hostapd or the HE gate (he20.inc asks cc_for_radio()).
  *
  * Sources, in this order:
- *   1. the MANAGER: every 0x500b carries TLV 0x004a, a u32 big-endian ISO 3166-1
+ *   1. the MANAGER: every observed 0x500b carries TLV 0x004a, a u32 big-endian ISO 3166-1
  *      NUMERIC code of the CAPsMAN profile's country (measured on RouterOS
  *      7.25.1: docs/REGULATORY-COUNTRY.md).  It is decoded per radio
  *      (profiles can differ and change at runtime) and wins over the local value.
@@ -18,7 +18,8 @@
  *      from COUNTRY= in capagent.conf, else from UCI wireless.radioN.country):
  *      used while no manager value was received (cold start, offline fallback,
  *      factory reset).  A manager value is kept in memory for the process
- *      lifetime; a restart is a cold start again.
+ *      lifetime and, for a restarted process, read back from the tmpfs status
+ *      file (cc_restore); a reboot clears it and is a cold start again.
  *   3. neither: no country.  5 GHz and 6 GHz START and the HE gate refuse.
  *      2.4 GHz is not gated.  A START that names no channel at all is gated
  *      like 5 GHz (2.4 GHz cannot be shown).  cc_start_refusal() owns the rule.
@@ -52,6 +53,7 @@ struct cc_radio {
 static struct cc_radio g_cc[MAX_RADIOS];
 static unsigned g_cc_seq;
 static char g_cc_applied[3];                         /* last country whose request was accepted */
+static int g_cc_restored;                            /* the previous run's manager values were read */
 static int vap_reg_send(const char *cc);
 static const char *ap_tag(void);
 static int wl_legacy(void);
@@ -160,11 +162,81 @@ static int vap_set_regdomain(int early)
     return rc;
 }
 
+/* Path of this instance's status file (CAPAGENT_RUN_TAG), with an optional suffix. */
+static void cc_status_path(char *out, size_t n, const char *suffix)
+{
+    const char *tag = ap_tag();
+    snprintf(out, n, "%s%s%s%s", CC_STATUS_FILE, *tag ? "." : "", tag, suffix);
+}
+
+static const char *cc_alpha2_known(const char *a2, uint32_t *num)
+{
+    size_t n = sizeof(cc_iso_table) / sizeof(cc_iso_table[0]);
+    for (size_t i = 0; i < n; i++)
+        if (!strcmp(cc_iso_table[i].cc, a2)) {
+            *num = cc_iso_table[i].num;
+            return cc_iso_table[i].cc;
+        }
+    return NULL;
+}
+
+/* A restarted process (SIGKILL, crash, procd restart) lost the manager values it held only in
+ * memory, so it would run on the local value, or none, until the next 0x500b: no AX rows in
+ * NEWPHY, a kernel domain moved away from the manager's while journaled BSSes still run.  The
+ * status file this process wrote (tmpfs, the same lifetime as the VAP journal) names the last
+ * manager country per radio: read it back once per process, before anything is requested.  It
+ * only fills radios with no value yet, accepts nothing but two capital letters of the table (or the
+ * unreadable marker, which keeps failing closed),
+ * and the next 0x500b of the session overrides it like any earlier value. */
+static void cc_restore(void)
+{
+    char path[160], line[160];
+    cc_status_path(path, sizeof(path), "");
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char glob[3] = "";
+    while (fgets(line, sizeof(line), f)) {
+        int phy;
+        char a2[3];
+        uint32_t num;
+        if (sscanf(line, "global=%2s", glob) == 1 && !cc_alpha2_valid(glob)) glob[0] = 0;
+        unsigned unk;
+        if (sscanf(line, "radio%d manager=unknown(%u)", &phy, &unk) == 2) {
+            /* an unreadable manager code stays unreadable: fail closed until the manager speaks */
+            if (phy >= 0 && phy < MAX_RADIOS && g_cc[phy].state == CC_STATE_NONE) {
+                g_cc[phy].state = CC_STATE_UNKNOWN;
+                g_cc[phy].num = unk;
+                printf("country: radio%d manager country code %u restored (unreadable)\n", phy, unk);
+            }
+            continue;
+        }
+        if (sscanf(line, "radio%d manager=%2s", &phy, a2) != 2) continue;
+        if (phy < 0 || phy >= MAX_RADIOS || g_cc[phy].state != CC_STATE_NONE ||
+            !cc_alpha2_valid(a2) || !cc_alpha2_known(a2, &num)) continue;
+        g_cc[phy].state = CC_STATE_OK;
+        g_cc[phy].num = num;
+        snprintf(g_cc[phy].cc, sizeof(g_cc[phy].cc), "%s", a2);
+        g_cc[phy].seq = ++g_cc_seq;
+        printf("country: radio%d manager country %s restored from the previous run\n", phy, a2);
+    }
+    fclose(f);
+    if (glob[0])                              /* the radio the kernel domain followed stays newest */
+        for (int i = 0; i < MAX_RADIOS; i++)
+            if (g_cc[i].state == CC_STATE_OK && !strcmp(g_cc[i].cc, glob))
+                g_cc[i].seq = ++g_cc_seq;
+    fflush(stdout);
+}
+
 /* Start of every connection attempt, before the manager is even reachable: request the country
- * in force (the local fallback, or a manager value kept from an earlier session) and refresh the
- * status file.  This is what makes an offline cold start show the fallback in `iw reg get`. */
+ * in force (a manager value kept from an earlier session or run, else the local fallback) and
+ * refresh the status file.  This is what makes an offline cold start show the fallback in
+ * `iw reg get`. */
 static void cc_session_start(void)
 {
+    if (!g_cc_restored) {
+        g_cc_restored = 1;
+        cc_restore();
+    }
     vap_set_regdomain(1);
     cc_status_write();
 }
@@ -232,9 +304,8 @@ static int cc_handle_provision(int phy, int nradios, const uint8_t *body, uint16
 static void cc_status_write(void)
 {
     char path[160], tmp[176];
-    const char *tag = ap_tag();
-    snprintf(path, sizeof(path), "%s%s%s", CC_STATUS_FILE, *tag ? "." : "", tag);
-    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    cc_status_path(path, sizeof(path), "");
+    cc_status_path(tmp, sizeof(tmp), ".new");
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     const char *loc = cc_local(), *glob = cc_global();

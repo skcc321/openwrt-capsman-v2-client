@@ -32,8 +32,10 @@ Details of the START gate (non-wide path; a wide/HE START is checked by the HE g
 * The kernel regdomain is **global** (a self-managed phy keeps its own): the value requested is the most recently
   *changed* manager value (a repeated `0x500b` does not move it); radios whose manager values disagree get one
   `conflict` line in the status file, and the differing values are in the per-radio lines.
-* A manager value lives in memory for the process lifetime: after an agent restart the local value is in force until
-  the manager's next `0x500b`.
+* A manager value lives in memory for the process lifetime. A restarted process (SIGKILL, crash, procd restart) reads
+  the last manager country per radio back from its own status file in tmpfs before it requests anything, so NEWPHY,
+  the kernel domain and the D1 wide readopt keep following the manager; the next `0x500b` replaces it. A reboot clears
+  tmpfs and is a cold start: the local value is in force until the manager speaks. NOT TESTED on hardware.
 * At the start of every connection attempt, before the manager is reachable, the country in force (the local value on
   a cold start) is requested from the kernel (not in legacy mode, and only when it differs from the last accepted
   request): an AP that cannot reach its manager is expected to show its fallback country in `iw reg get`.
@@ -60,7 +62,8 @@ not set `DONT_VERIFY_CERTIFICATE`.
 * The NEWPHY channel list is computed from the country in force at join time. If the manager's country differs from the
   local one at first contact, the AX rows offered to the manager follow the local value until the next join; the HE
   START is re-checked against the manager's country and refused when `iw reg get` does not show it.
-* The reply to the manager does not change when a START is refused (as for every other refusal in this path).
+* For a non-wide START the reply to the manager does not change when it is refused (as for every other refusal in this
+  path). A refused wide (HE80) START is not ACKed.
 * The kernel regdomain is global, so several instances with different managers still compete.
 * `native/deploy/capagent.init` (manual install) has no UCI fallback: set `COUNTRY=` there. An older `capagent.conf` that
   still has `COUNTRY=GR` keeps acting as the explicit local override.

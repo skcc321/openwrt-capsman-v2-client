@@ -15,8 +15,9 @@ Legend:
 | ❌ | a real CAP setting the manager actually sends, but this CAP does not implement |
 
 > Read this before assuming "CAPsMAN works": the provisioning path, WPA2-PSK,
-> SAE, PMF and WPA2-EAP are proven end to end. Many optional per-VAP knobs are
-> never sent to the CAP by RouterOS 7.25.1 and are marked ➖ rather than green.
+> SAE, PMF and WPA2-EAP are proven end to end. Many optional per-VAP knobs showed
+> no change in what RouterOS 7.25.1 sends to the CAP in the tested fixtures and
+> are marked ➖ rather than green (not proof that they are never sent).
 
 The `t_affd69b4`/`t_86cd9f49` rows below distinguish CHR 7.25.1 guest
 provisioning, generated settings, and observed behavior. They do not update
@@ -54,7 +55,7 @@ the historical hardware results or establish parity for untested values.
 | `security` (see below) | ✅ live | RSN IE from the manager, byte-identical |
 | `datapath` (see below) | ✅ live | VLAN per VAP |
 | `channel.frequency`, `band`, `width` (20/40/80) | ✅ live | `hw_mode`/`channel`/`ht_capab` derived. 6 GHz `6ghz-ax` is live at 20/40/80/160 on the virtual radio with descriptor band `0x04` (160 = width 5, not 4); `6ghz-be` uses `0x06` for EHT. 320 MHz EHT is encoded by v0.6.8 (`op_class=137`, `eht_oper_chwidth=9`, F89) |
-| `country` | ✅ live (RouterOS 7.25.1) | every `0x500b` carries TLV `0x004a`, a u32 ISO 3166-1 numeric code of the profile `country` (measured: GR 300, UA 804, DE 276, LV 428, US 840). The CAP decodes it per radio and programs the regulatory domain (`country.inc`); the local `--country`/`COUNTRY=` or `wireless.radioN.country` is only the fallback before the manager is reached. An unknown code fails that radio closed. `0x6016` and the join response carry no country |
+| `country` | ✅ live (RouterOS 7.25.1) | every observed `0x500b` carries TLV `0x004a`, a u32 ISO 3166-1 numeric code of the profile `country` (measured: GR 300, UA 804, DE 276, LV 428, US 840). The CAP decodes it per radio and programs the regulatory domain (`country.inc`); the local `--country`/`COUNTRY=` or `wireless.radioN.country` is only the fallback before the manager is reached. An unknown code refuses new 5/6 GHz (and channel-less) STARTs and the HE gate for that radio; 2.4 GHz non-HE and BSSes already running are not touched. `0x6016` and the join response carry no country |
 | `dtim-period` | ✅ live | `0x6016` TLV `0x24` (u32) written as `dtim_period=` in that BSS only |
 | `tx-power` (configuration) | 🟡 applied, driver pins it | manager sends `0x500b` TLV `0x61`; the agent calls `NL80211_CMD_SET_WIPHY` (`ret=0`). The reference mt76 driver keeps reporting 20 dBm for every value, so it is a no-op on this hardware |
 | `installation` | ➖ not provisioned | no TLV observed on the wire; not implemented (hostapd defaults) |
@@ -69,7 +70,7 @@ the historical hardware results or establish parity for untested values.
 | `max-clients` | ➖ no measured provisioning delta | `t_86cd9f49/datapath-4`: matched `on-cap` control, no generated `max_num_sta`; admission with two stations not tested |
 | Frequency lists, `skip-dfs-channels` | 🟡 list failed in guest; DFS policy not tested | `t_86cd9f49/dfs-list-1`: two individually usable non-DFS frequencies returned `0x6012` without matching START when used together. `dfs-1` did not reach a working selector with either skip setting. No CAC/radar verdict |
 
-Local diagnostic commit `0d631cdfac5758c986af5c279efa05529899ae23` is
+The typed diagnostics (`native/src/profile_status.inc`) are
 advisory only: the four sent-but-not-implemented settings above (beacon
 interval, distance, antenna gain and multicast enhancement) appear in a
 root-readable last-observed status snapshot and warn on changed nondefault
