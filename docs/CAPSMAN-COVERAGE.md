@@ -11,12 +11,16 @@ Legend:
 |---|---|
 | ✅ | implemented and measured (live, or live on the virtual bench where stated) |
 | 🟡 | partially implemented, lab-only, or implemented but not exercised end to end |
-| ➖ | not applicable / not exposed by RouterOS 7.25.1 (or the hardware); the CAP cannot implement it because nothing is provisioned |
+| ➖ | not exposed, not applicable, or no delta in the stated fixture; not proof of universal absence |
 | ❌ | a real CAP setting the manager actually sends, but this CAP does not implement |
 
 > Read this before assuming "CAPsMAN works": the provisioning path, WPA2-PSK,
 > SAE, PMF and WPA2-EAP are proven end to end. Many optional per-VAP knobs are
 > never sent to the CAP by RouterOS 7.25.1 and are marked ➖ rather than green.
+
+The `t_affd69b4`/`t_86cd9f49` rows below distinguish CHR 7.25.1 guest
+provisioning, generated settings, and observed behavior. They do not update
+the historical hardware results or establish parity for untested values.
 
 ---
 
@@ -54,17 +58,23 @@ Legend:
 | `dtim-period` | ✅ live | `0x6016` TLV `0x24` (u32) written as `dtim_period=` in that BSS only |
 | `tx-power` (configuration) | 🟡 applied, driver pins it | manager sends `0x500b` TLV `0x61`; the agent calls `NL80211_CMD_SET_WIPHY` (`ret=0`). The reference mt76 driver keeps reporting 20 dBm for every value, so it is a no-op on this hardware |
 | `installation` | ➖ not provisioned | no TLV observed on the wire; not implemented (hostapd defaults) |
-| `tx-chains` | ➖ not provisioned | no TLV observed; radio chain count is the driver default |
+| `chains`, `tx-chains` | 🟡 inconclusive | no normal START on the tested CHR/hwsim profiles; neither mask application nor the field's absence is proved |
 | `antenna-gain` | ❌ sent, not implemented | CHR 7.25.1 + virtual CAP: `0x500b` TLV `0x62`, changing from absent to u32 value 6 (`t_affd69b4`, case `a/cfg-antenna-gain`) |
 | `multicast-enhance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x8f` from 0 to 1 (`a/cfg-multicast-enhance`) |
 | `qos-classifier` | ➖ no measured provisioning delta | CHR 7.25.1 + virtual CAP, `c/cfg-qos-dscp`; not a datapath QoS test |
 | `beacon-interval` | ❌ sent, not implemented | CHR 7.25.1 changes `0x6016` TLV `0x23` from 100 to 500 (u32 BE, `d/cfg-beacon-100` / `d/cfg-beacon-500`); managed hostapd renderer does not set `beacon_int` |
 | `distance` | ❌ sent, not implemented | CHR 7.25.1 changes `0x500b` TLV `0x25` (`a/cfg-distance`, `d/cfg-distance-5000-retest`); no proof of CAP-side timing application |
-| `frame-lifetime` | ➖ not provisioned | no TLV observed; not implemented |
-| `guard-interval` | ➖ not provisioned | no TLV observed; hostapd/HT defaults are used |
+| `frame-lifetime`, `guard-interval`, `hw-retries` | ➖ not inventoried | not exposed in the audited 7.25.1 WiFi profile/alias command positions; not a wire measurement |
 | `hw-protection-mode` | ➖ not provisioned | no TLV observed; not implemented |
-| `hw-retries` | ➖ not provisioned | no TLV observed; not implemented |
-| `max-clients` | ➖ not provisioned | no TLV observed; not implemented |
+| `max-clients` | ➖ no measured provisioning delta | `t_86cd9f49/datapath-4`: matched `on-cap` control, no generated `max_num_sta`; admission with two stations not tested |
+| Frequency lists, `skip-dfs-channels` | 🟡 list failed in guest; DFS policy not tested | `t_86cd9f49/dfs-list-1`: two individually usable non-DFS frequencies returned `0x6012` without matching START when used together. `dfs-1` did not reach a working selector with either skip setting. No CAC/radar verdict |
+
+Local diagnostic commit `0d631cdfac5758c986af5c279efa05529899ae23` is
+advisory only: the four sent-but-not-implemented settings above (beacon
+interval, distance, antenna gain and multicast enhancement) appear in a
+root-readable last-observed status snapshot and warn on changed nondefault
+values. Exact x86 guest status passed; no RF, install or hosted CI result.
+This is not an effective-config readback or a warning for settings not sent.
 
 ## `security` settings
 
@@ -81,7 +91,8 @@ Legend:
 | `wpa2-eap` / 802.1X / RADIUS | ✅ **live** | `sec-eap` (wpa2-eap, peap, ccmp) + FreeRADIUS 3.2.8 on 10.0.0.3 (`captest`); CAP writes `wpa_key_mgmt=WPA-EAP`, `ieee80211w=1`, `external_rsn_auth=1` (patch `9999a` allows AKM 1/5); station `authorized: yes`, RADIUS logs the user, ping 3/3 0% loss (F53). The earlier `invalid Message-Authenticator` failure was a duplicate/stale RADIUS entry, since fixed |
 | `wpa-psk-sha256` | ➖ not exercised | RouterOS 7.25.1 has no SHA256-only security value to select; the CAP parses AKM 6 but the path is not exercised |
 | `wps` | ➖ not exposed | CAPsMAN v2 does not provision WPS to the CAP |
-| `ft`, `ft-over-ds`, `ft-mobility-domain` | 🟡 advertised; end-to-end not established | In CHR 7.25.1, FT adds the Mobility Domain IE (ID 54) inside `0x6016` TLV `0x04`. The same blob changes when mobility-domain or over-DS is changed individually with FT enabled (`t_affd69b4`, `b/sec-ft*`). Parsing/advertisement is not an FT association. The CAPsMAN lab's separate `t_c71cd240` fixture rejected FT-PSK with external RSN auth and lost BSS readiness. |
+| `ft`, `ft-over-ds`, `ft-mobility-domain` | 🟡 manager IE only; FT-PSK failed | In CHR 7.25.1 the Mobility Domain IE (ID 54) inside `0x6016` TLV `0x04` changes with FT, domain and over-DS. Matched guest `t_86cd9f49/ft-1` confirmed hostapd rejects FT-PSK; `sae-2` rendered ordinary SAE rather than FT-SAE. No FT association proved. |
+| `sae-pwe`, SAE thresholds and groups | 🟡 no negotiated result | `t_86cd9f49/sae-2`: the accepted H2E control changed the START IE blob but not rendered `sae_pwe=2`; tested threshold/group values did not change matched CREATEVAP/START. |
 
 ## `datapath` settings
 
@@ -94,7 +105,7 @@ Legend:
 | multi-passphrase / PPSK | ➖ not available | RouterOS 7.25.1 exposes only a `multi-passphrase-group` boolean (no passphrase-group object), so there is nothing to provision; per-station keys are manager-side anyway |
 | `bridge`, `interface`, `interface-list` | ➖ not provisioned | the CAP derives the bridge from `vlan-id`; no such TLV is sent |
 | `local-forwarding` | ➖ not applicable | not a separate CAPsMAN v2 setting here; the supported equivalent is `traffic-processing=on-cap`, and CAPsMAN v2 never sends the PSK |
-| Client Isolation (`client-isolation`) | ➖ not sent on the tested `on-cap` path | Identical captured provisioning for the toggle on CHR 7.25.1 (`t_d296b0b2`, `t_affd69b4/b/dp-client-isolation`); the base renderer writes `ap_isolate=0`. Do not rely on this flag for same-BSS policy. |
+| Client Isolation (`client-isolation`) | ➖ not sent on the tested `on-cap` path | Matched CHR 7.25.1 `t_86cd9f49/datapath-4` confirmed no CREATEVAP/START delta and `ap_isolate=0`. Do not rely on this flag for same-BSS policy or infer controller-tunnel behavior from this test. |
 | `client-to-client-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 | `.1x-forwarding` | ➖ not provisioned | no TLV observed; not implemented |
 
