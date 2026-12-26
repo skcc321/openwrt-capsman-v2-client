@@ -300,7 +300,8 @@ static int cc_handle_provision(int phy, int nradios, const uint8_t *body, uint16
 }
 
 /* One small file saying which country each radio uses and why (tmpfs; read it with cat).
- * One file per instance (CAPAGENT_RUN_TAG), replaced atomically. */
+ * One file per instance (CAPAGENT_RUN_TAG), replaced atomically.  It is also what cc_restore()
+ * parses after a restart: the `global=` and `radioN manager=` fields are a format, not prose. */
 static void cc_status_write(void)
 {
     char path[160], tmp[176];

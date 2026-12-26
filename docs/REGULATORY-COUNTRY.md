@@ -34,8 +34,8 @@ Details of the START gate (non-wide path; a wide/HE START is checked by the HE g
   `conflict` line in the status file, and the differing values are in the per-radio lines.
 * A manager value lives in memory for the process lifetime. A restarted process (SIGKILL, crash, procd restart) reads
   the last manager country per radio back from its own status file in tmpfs before it requests anything, so NEWPHY,
-  the kernel domain and the D1 wide readopt keep following the manager; the next `0x500b` replaces it. A reboot clears
-  tmpfs and is a cold start: the local value is in force until the manager speaks. NOT TESTED on hardware.
+  the kernel domain and the D1 wide readopt keep following the manager; the next `0x500b` replaces it. To forget a restored value (changed manager, edited `COUNTRY=`) stop the agent, remove
+  `/var/run/capagent-country` and start it. A reboot clears tmpfs and is a cold start: the local value is in force until the manager speaks. NOT TESTED on hardware.
 * At the start of every connection attempt, before the manager is reachable, the country in force (the local value on
   a cold start) is requested from the kernel (not in legacy mode, and only when it differs from the last accepted
   request): an AP that cannot reach its manager is expected to show its fallback country in `iw reg get`.

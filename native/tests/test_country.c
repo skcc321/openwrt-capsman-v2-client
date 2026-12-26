@@ -357,7 +357,8 @@ static void session_start_test(void)
 
 static void restart_test(void)
 {
-    /* SIGKILL / crash: the manager country was only in memory, so the restart used the local value\n     * (or none) until the next 0x500b: AX rows (and D1 wide readopt) depended on it. The last\n     * manager value is now read back from the tmpfs status file, and the next 0x500b still wins. */
+    /* SIGKILL / crash: the manager country was only in memory, so the restart used the local value
+     * (or none) until the next 0x500b: AX rows (and D1 wide readopt) depended on it. The last\n     * manager value is now read back from the tmpfs status file, and the next 0x500b still wins. */
     reset(NULL);
     note(0, 276); note(1, 276);                 /* manager: DE, no local value at all */
     restart(NULL);
@@ -381,10 +382,10 @@ static void restart_test(void)
     assert(streq(cc_for_radio(0), "UA"));
     /* two radios, different countries: the most recently changed one stays global */
     reset(NULL);
-    note(0, 276); note(1, 804);
+    note(1, 804); note(0, 276);                 /* radio0 DE is the newest: file order alone says UA */
     restart(NULL);
     cc_session_start();
-    assert(streq(cc_for_radio(0), "DE") && streq(cc_for_radio(1), "UA") && streq(sent[0], "UA"));
+    assert(streq(cc_for_radio(0), "DE") && streq(cc_for_radio(1), "UA") && streq(sent[0], "DE"));
     /* an unreadable manager code is not restored as a country; garbage in the file is ignored */
     reset("UA");
     note(0, 9999);
