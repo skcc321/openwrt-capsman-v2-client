@@ -320,6 +320,9 @@ int main(void)
               wr[1]->applied_to = ok; wr[1]->vlan++;
               assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
               wr[1]->vlan--;
+              wr[1]->bssid[5] ^= 1;                    /* BSSID is part of the context too */
+              assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
+              wr[1]->bssid[5] ^= 1;
               wr[1]->owner = OWN_NONE;
               assert(!vap_wide_readopt(&c, wr[1], m, wp[1], 41, &want, fake_probe));
               wr[1]->owner = OWN_CAPAGENT; }
