@@ -1,9 +1,12 @@
 /* Offline regression: run the production serializers with this same binary
  * standing in for read-only iw. No agent main, sockets, or AP are started. */
+static char profile_test_path[4096];
+#define PROFILE_STATUS_FILE profile_test_path
 #define main capagent_unused_main
 #include "../capagent.c"
 #undef main
 #include <assert.h>
+#include <sys/resource.h>
 
 static int fixture_iw(int argc, char **argv)
 {
@@ -1004,10 +1007,25 @@ static void manager_country_test(void)
 
 static int unsupported_beacon_interval_test(void)
 {
+    assert(unsetenv("CAPAGENT_RUN_TAG") == 0);
+    char dir[PATH_MAX];
+    const char *tmpdir = getenv("TMPDIR");
+    assert(tmpdir && *tmpdir);
+    int dn = snprintf(dir, sizeof(dir), "%s/capagent-profile-XXXXXX", tmpdir);
+    assert(dn > 0 && (size_t)dn < sizeof(dir) && mkdtemp(dir));
+    int pn = snprintf(profile_test_path, sizeof(profile_test_path), "%s/status", dir);
+    assert(pn > 0 && (size_t)pn < sizeof(profile_test_path));
     /* 6016/0023 from d/cfg-beacon-500, isolated from other IEs. */
     const uint8_t custom[] = {0, 0x23, 0, 4, 0, 0, 0x01, 0xf4};
     const uint8_t standard[] = {0, 0x23, 0, 4, 0, 0, 0, 100};
     const uint8_t malformed[] = {0, 0x23, 0, 2, 'x', 'y'};
+    const uint8_t provision[] = {
+        0, 0x25, 0, 4, 0, 0x4c, 0x4b, 0x40,
+        0, 0x62, 0, 4, 0, 0, 0, 6,
+        0, 0x8f, 0, 4, 0, 0, 0, 1,
+        0, 0xfe, 0, 4, 'R', 'A', 'W', '!'
+    };
+    const uint8_t truncated[] = {0, 0x25, 0, 4, 0};
     const uint8_t hdr[10] = {0};
     const struct cfg c = {.nradios = 1};
     FILE *capture = tmpfile();
@@ -1019,22 +1037,79 @@ static int unsupported_beacon_interval_test(void)
     cap_handle_start(NULL, hdr, 0, custom, sizeof(custom), &c, no_rf, no_wire);
     cap_handle_start(NULL, hdr, 1, custom, sizeof(custom), &c, no_rf, no_wire);
     cap_handle_start(NULL, hdr, 0, malformed, sizeof(malformed), &c, no_rf, no_wire);
+    profile_observe(TYPE_PROVISION, 5, provision, sizeof(provision), 1);
+    profile_observe(TYPE_PROVISION, 5, provision, sizeof(provision), 1);
+    profile_observe(TYPE_PROVISION, 5, truncated, sizeof(truncated), 1);
+    profile_observe(TYPE_PROVISION, 0x0105, provision, sizeof(provision), 1);
     fflush(stderr);
     assert(dup2(saved, STDERR_FILENO) >= 0);
     close(saved);
     rewind(capture);
-    char buf[512];
+    char buf[1024];
     size_t n = fread(buf, 1, sizeof(buf) - 1, capture);
     buf[n] = 0;
     fclose(capture);
     if (strcmp(buf,
         "profile: port=0x0000 ignored: beacon-interval=500 (not implemented)\n"
         "profile: port=0x0001 ignored: beacon-interval=500 (not implemented)\n"
-        "profile: port=0x0000 ignored: beacon-interval (unexpected length 2)\n")) {
-        fprintf(stderr, "unsupported beacon-interval: missing or unexpected diagnostics: %s\n", buf);
+        "profile: port=0x0000 ignored: beacon-interval (unexpected length 2)\n"
+        "profile: port=0x0005 ignored: distance=5000000 (not implemented)\n"
+        "profile: port=0x0005 ignored: antenna-gain=6 (not implemented)\n"
+        "profile: port=0x0005 ignored: multicast-enhance=1 (not implemented)\n")) {
+        fputs("missing or unexpected typed profile diagnostics\n", stderr);
+        unlink(profile_test_path);
+        rmdir(dir);
         return 1;
     }
-    puts("unsupported beacon-interval diagnostics: PASS");
+    FILE *status = fopen(profile_test_path, "r");
+    if (!status) {
+        rmdir(dir);
+        fputs("missing last-observed profile status\n", stderr);
+        return 1;
+    }
+    n = fread(buf, 1, sizeof(buf) - 1, status);
+    buf[n] = 0;
+    fclose(status);
+    assert(strstr(buf, "port=0x0000 ignored: beacon-interval (unexpected length 2)\n"));
+    assert(strstr(buf, "port=0x0001 ignored: beacon-interval=500 (not implemented)\n"));
+    assert(strstr(buf, "port=0x0005 ignored: multicast-enhance=1 (not implemented)\n"));
+    assert(!strstr(buf, "RAW!") && !strstr(buf, "port=0x0105"));
+    cap_handle_start(NULL, hdr, 1, standard, sizeof(standard), &c, no_rf, no_wire);
+    status = fopen(profile_test_path, "r");
+    assert(status);
+    n = fread(buf, 1, sizeof(buf) - 1, status);
+    buf[n] = 0;
+    fclose(status);
+    assert(!strstr(buf, "port=0x0001"));
+    assert(strstr(buf, "port=0x0005 ignored: multicast-enhance=1 (not implemented)\n"));
+    struct stat st;
+    assert(stat(profile_test_path, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+    /* An exhausted write must not present a stale file carrying our PID.
+     * RLIMIT_FSIZE forces a real write error without depending on UID. */
+    struct rlimit before;
+    assert(getrlimit(RLIMIT_FSIZE, &before) == 0);
+    struct rlimit blocked = {.rlim_cur = 0, .rlim_max = before.rlim_max};
+    void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    assert(handler != SIG_ERR && setrlimit(RLIMIT_FSIZE, &blocked) == 0);
+    profile_observe(TYPE_START, 0, standard, sizeof(standard), 1);
+    assert(setrlimit(RLIMIT_FSIZE, &before) == 0 && signal(SIGXFSZ, handler) != SIG_ERR);
+    if (access(profile_test_path, F_OK) == 0) {
+        fputs("failed publication left a stale profile status with our live PID\n", stderr);
+        unlink(profile_test_path);
+        rmdir(dir);
+        return 1;
+    }
+    cap_handle_start(NULL, hdr, 0, standard, sizeof(standard), &c, no_rf, no_wire);
+    status = fopen(profile_test_path, "r");
+    assert(status);
+    n = fread(buf, 1, sizeof(buf) - 1, status);
+    buf[n] = 0;
+    fclose(status);
+    assert(!strstr(buf, "port=0x0000"));
+    assert(strstr(buf, "port=0x0005 ignored: multicast-enhance=1 (not implemented)\n"));
+    assert(unlink(profile_test_path) == 0 && rmdir(dir) == 0);
+    puts("typed unsupported profile diagnostics and status: PASS");
     return 0;
 }
 

@@ -292,4 +292,5 @@ static volatile sig_atomic_t g_term_at;
 #include "src/discovery.inc"   /* manager discovery and MAC/ifname resolution */
 #include "src/stats.inc"   /* 0x200e signal + 0x2015 counters/rates */
 #include "src/lab.inc"   /* CAPAGENT_LAB: hwsim AP, mgmt relay, test injection */
+#include "src/profile_status.inc" /* typed CHR profile observations */
 #include "src/main.inc"   /* run loop, options, main */

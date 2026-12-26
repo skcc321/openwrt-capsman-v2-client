@@ -197,7 +197,7 @@ m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
 	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_m1_he20 \
 	    tests/test_m1_he20.c src/extmux.c $(HOST_MBEDTLS_LIBS)
-	$(W53_TEST_DIR)/test_m1_he20 profile-warning-test
+	TMPDIR=$(W53_TEST_DIR) $(W53_TEST_DIR)/test_m1_he20 profile-warning-test
 	$(W53_TEST_DIR)/test_m1_he20
 
 # Host test: regulatory country from the manager (0x500b TLV 0x4a) with the local fallback.

@@ -35,6 +35,19 @@ mbedTLS and nl80211 so it can also be unit-tested on a host.
 into the one table in `ownership.inc` (journal:
 `/var/run/capagent-vaps.state`, `--vap-state FILE`).
 
+The root-readable `/var/run/capagent-profile` snapshot (`.<CAPAGENT_RUN_TAG>`
+for a tagged instance) lists **last observed** unsupported CHR 7.25.1 settings
+per protocol port. It is not a list of live BSSes or applied settings; it may
+outlast a stopped process, so compare its PID to the running capagent. A later
+default or omitted setting in the corresponding message clears the row. Empty,
+truncated and pre-provisioning-rejected START messages are not observed. A
+failed snapshot update is logged and retried on the next valid observation;
+do not use a snapshot while such a failure remains unresolved. The four typed
+diagnostics cover beacon interval, distance, antenna gain and multicast enhancement. Distance is the
+observed wire integer, not a value converted to metres. Unexpected lengths
+report the size only; unclassified elements are not rendered. These warnings
+do not apply any settings or imply compatibility for unlisted settings.
+
 | Netdev state | Owner | capagent may |
 |---|---|---|
 | in `network.wireless status` | `netifd` | observe only; never create/delete/start/stop/install keys |
