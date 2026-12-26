@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test inval6017-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -144,8 +144,15 @@ sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
 	    for event in config interface manual; do \
 	        timeout 20 ../test_sigterm reload "$$init" $$event || exit; done; done
 
+# Pure host test: which VAP a manager 0x6017 names (header port); no radio or manager.
+inval6017-test: tests/test_inval6017.c src/inval6017.inc
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -o $(W53_TEST_DIR)/test_inval6017 \
+	    tests/test_inval6017.c
+	$(W53_TEST_DIR)/test_inval6017
+
 clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test
+.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test inval6017-test

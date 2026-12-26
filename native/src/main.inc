@@ -586,6 +586,15 @@ static int run_once(struct cfg *c)
              * re-provisions.  It does not resend 0x6016 on the existing
              * session; re-join so it pushes 0x500b/0x6016 again. */
             static time_t last_cfg;
+            {   /* Diagnostic only: the header port names the invalidated VAP (src/inval6017.inc).  The CAP-wide
+                 * path below is unchanged: the manager does not resend 0x6016 on this session, so a scoped
+                 * retirement alone would leave that VAP INACTIVE. */
+                int tp, tv;
+                if (inval6017_target(port, MAX_RADIOS, vap_used_cb, NULL, &tp, &tv))
+                    printf("RX 0x6017 names port=0x%04x (phy%d vapid %d)\n", port, tp, tv);
+                else
+                    printf("RX 0x6017 port=0x%04x names no registered VAP\n", port);
+            }
             printf("RX 0x6017 configuration changed (len=%u) -> re-joining "
                    "the manager\n", len);
             fflush(stdout);
