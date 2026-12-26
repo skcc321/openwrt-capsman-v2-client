@@ -219,6 +219,7 @@ struct cfg {
     const char *wireless_conf;  /* --wireless-config (default /etc/config/wireless) */
     int wireless_mode;          /* -1 auto, 0 own, 1 legacy */
     int vap_teardown;           /* 0 = leave our netdev/hostapd on 0x600c */
+    int scoped_retire;          /* 1 = 0x6017 retires only the VAP it names */
     /* Lab/hwsim harness: bring up a minimal AP and drive the MLME locally. */
     const char *lab_iface;
     const char *lab_ssid;

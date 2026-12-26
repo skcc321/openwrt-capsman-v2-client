@@ -130,6 +130,17 @@ datachan-test: tests/test_datachan.c src/datachan.inc src/datapath.inc
 HOST_MBEDTLS_INC ?= /usr/include
 HOST_MBEDTLS_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
 
+# Like sigterm-test it compiles the full agent against mbedTLS 3.x headers, so it is
+# not part of `check` (the runner's distro mbedTLS is 2.x): run it by hand with
+# HOST_MBEDTLS_INC/HOST_MBEDTLS_LIBS pointing at mbedTLS 3.x.
+scoped-retire-test: tests/test_scoped_retire.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)/scoped/run $(W53_TEST_DIR)/scoped/tmp
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' -DVAP_CONF_DIR='"tmp"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_scoped_retire \
+	    tests/test_scoped_retire.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	cd $(W53_TEST_DIR)/scoped && timeout 60 ../test_scoped_retire
+
 # Linux-host regression using real child processes and Unix datagrams.
 .PHONY: sigterm-test
 sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
@@ -155,4 +166,4 @@ clean:
 	rm -f capagent-mipsel
 	rm -rf $(W34_TEST_DIR) $(W53_TEST_DIR)
 
-.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test inval6017-test
+.PHONY: all check clean w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test inval6017-test scoped-retire-test

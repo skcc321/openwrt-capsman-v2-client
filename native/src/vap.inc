@@ -27,7 +27,9 @@
 
 #include "rsn_decide.h"
 
+#ifndef VAP_CONF_DIR
 #define VAP_CONF_DIR "/tmp"
+#endif
 
 /* Regulatory country for hostapd.  CAPsMAN v2 does not deliver it in 0x500b or
  * 0x6016, so it is a CAP setting (--country / COUNTRY= in the config).  Empty
@@ -658,6 +660,24 @@ static int vap_pid_is_hostapd(pid_t pid)
     return !strncmp(buf, "hostapd", 7);
 }
 
+/* Does this cmdline name exactly this interface?  A plain substring match
+ * took phy1-ap1 for the hostapd of phy1-ap10..15 and a scoped retirement
+ * stopped a sibling.  The name must be delimited on both sides. */
+static int vap_cmdline_has_name(const char *buf, size_t n, const char *ifname)
+{
+    size_t il = strlen(ifname);
+
+    if (!il) return 0;
+    for (size_t i = 0; i + il <= n; i++) {
+        char before = i ? buf[i - 1] : 0, after = i + il < n ? buf[i + il] : 0;
+        if (memcmp(buf + i, ifname, il)) continue;
+        if (before && !strchr("/ :-=", before)) continue;
+        if (after && !strchr(". :/", after)) continue;
+        return 1;
+    }
+    return 0;
+}
+
 /* Find our hostapd for one BSS.  Tries the pid file first, then a /proc
    scan that accepts both the config path and the rewritten process title
    ("hostapd: <ifname>").  Returns 0 when there is no live instance. */
@@ -684,7 +704,10 @@ static pid_t vap_find_hostapd(const char *ifname)
         close(fd);
         if (n <= 0) continue;
         buf[n] = 0;
-        if (strstr(buf, ifname)) { found = (pid_t)cand; break; }
+        if (vap_cmdline_has_name(buf, (size_t)n, ifname)) {
+            found = (pid_t)cand;
+            break;
+        }
     }
     closedir(d);
     return found;
