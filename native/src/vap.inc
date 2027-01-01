@@ -34,6 +34,11 @@
 /* Regulatory country: see country.inc.  The manager sends it per radio in 0x500b
  * (TLV 0x004a, ISO 3166-1 numeric); --country / COUNTRY= is the local fallback. */
 
+#ifndef VAP_SYSFS_NET
+#define VAP_SYSFS_NET "/sys/class/net"   /* a host test points this at a fixture */
+#endif
+static const char *g_vap_bridge;   /* --bridge NAME: existing bridge for on-cap VAPs that have no VLAN */
+
 static int vap_hostapd_pid(const char *ifname);
 
 /* W46: remember the per-VAP RSN policy the manager sent in 0x6016.  The
@@ -479,7 +484,17 @@ static void vap_bridge_if_present(const char *ifname, unsigned vlan,
                                   char *out, size_t outlen)
 {
     out[0] = 0;
-    if (!vlan) return;
+    if (!vlan) {
+        /* No VLAN: an operator-chosen bridge (the CAP's LAN bridge) takes the on-cap VAPs. It must already
+         * exist (netifd owns it); a missing bridge leaves the BSS unbridged, as before. */
+        if (g_vap_bridge && g_vap_bridge[0]) {
+            char bp[96];
+            snprintf(bp, sizeof(bp), VAP_SYSFS_NET "/%s/bridge", g_vap_bridge);
+            if (access(bp, F_OK) == 0) snprintf(out, outlen, "%s", g_vap_bridge);
+            else printf("vap: bridge %s not present, BSS stays unbridged\n", g_vap_bridge);
+        }
+        return;
+    }
     char br[32], p[96];
     snprintf(br, sizeof(br), "br-vlan%u", vlan);
     snprintf(p, sizeof(p), "/sys/class/net/%s", br);

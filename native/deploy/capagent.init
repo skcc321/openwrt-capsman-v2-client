@@ -68,6 +68,8 @@ start_service() {
 	# The manager sends the country (0x500b) and wins; this is the local
 	# fallback for a cold start or an offline AP.
 	[ -n "${COUNTRY:-}" ] && set -- "$@" --country "${COUNTRY}"
+	# On-cap VAPs without a manager VLAN join this existing bridge (e.g. br-lan).
+	[ -n "${BRIDGE:-}" ] && set -- "$@" --bridge "${BRIDGE}"
 	# W36: in-CAP MLME (no hostapd) for one manager-provisioned VAP.
 	[ "${MLME:-no}" = yes ] && set -- "$@" --mlme
 	[ -n "${MLME_PORT:-}" ] && set -- "$@" --mlme-port "${MLME_PORT}"

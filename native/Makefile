@@ -199,6 +199,16 @@ sigpipe-test: tests/test_tls_peer_reset.c $(SRCS) $(HDRS)
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_tls_peer_reset \
 	    tests/test_tls_peer_reset.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	timeout 20 $(W53_TEST_DIR)/test_tls_peer_reset
+# Offline: --bridge NAME for untagged on-CAP VAPs (fixture sysfs tree).
+.PHONY: bridge-test
+bridge-test: tests/test_bridge_option.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)/bridge
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
+	    -DVAP_SYSFS_NET='"bridgefix/sys"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_bridge_option \
+	    tests/test_bridge_option.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	cd $(W53_TEST_DIR)/bridge && timeout 20 ../test_bridge_option
 
 # Offline HE20 test uses the complete production translation unit on HOSTCC.
 .PHONY: m1-he20-test

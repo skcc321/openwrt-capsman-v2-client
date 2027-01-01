@@ -827,6 +827,7 @@ static void usage(const char *p)
         "                               own the AP, monitor when hostapd owns it)\n"
         "  --ext-auth-dir DIR           hostapd external-RSN dgram dir (P5)\n"
         "  --country CC                 hostapd country_code (e.g. GR)\n"
+        "  --bridge NAME                existing bridge for on-cap VAPs without a VLAN (e.g. br-lan)\n"
         "  --ext-ctrl-dir DIR           hostapd ctrl_interface dir (default: dir above)\n"
         "  --state-file FILE            key-free extmux restart journal\n"
         "  --vap-state FILE             netdev ownership journal\n"
@@ -951,7 +952,7 @@ int main(int argc, char **argv)
            OPT_SELFTEST, OPT_DATACHAN, OPT_DC_LISTEN, OPT_DC_KEY,
            OPT_DC_COOKIE, OPT_DC_ID, OPT_DC_PEER, OPT_APPLY, OPT_NOACK,
            OPT_EAPOL_LEG, OPT_LAB_AP, OPT_LAB_SSID, OPT_LAB_CHAN, OPT_INJECT,
-           OPT_PHYS, OPT_DP_BRIDGE, OPT_VAP_MTU, OPT_BCAST, OPT_MGMT_RELAY,
+           OPT_PHYS, OPT_BRIDGE, OPT_DP_BRIDGE, OPT_VAP_MTU, OPT_BCAST, OPT_MGMT_RELAY,
            OPT_MGMT_SOURCE, OPT_EXTAUTH, OPT_COUNTRY, OPT_VAPAUTO, OPT_NOVAPAUTO,
            OPT_EXTCTRL, OPT_STATE, OPT_FOURWAY, OPT_M1RETRY,
            OPT_MLME, OPT_MLME_PORT,
@@ -991,6 +992,7 @@ int main(int argc, char **argv)
         {"phys", required_argument, 0, OPT_PHYS},
         {"eapol-leg", required_argument, 0, OPT_EAPOL_LEG},
         {"datapath-bridge", no_argument, 0, OPT_DP_BRIDGE},
+        {"bridge", required_argument, 0, OPT_BRIDGE},
         {"vap-mtu", required_argument, 0, OPT_VAP_MTU},
         {"bcast", required_argument, 0, OPT_BCAST},
         {"mgmt-relay", no_argument, 0, OPT_MGMT_RELAY},
@@ -1060,6 +1062,7 @@ int main(int argc, char **argv)
         case OPT_DC_PEER: c.dc_peer_port = (uint16_t)atoi(optarg); break;
         case OPT_APPLY: g_apply = 1; break;
         case OPT_COUNTRY: g_vap_country = optarg; break;
+        case OPT_BRIDGE: g_vap_bridge = optarg; break;
         case OPT_VAPAUTO: c.vap_auto = 1; break;
         case OPT_NOVAPAUTO: c.vap_auto = 0; break;
         case OPT_NOACK: c.no_ack = 1; break;

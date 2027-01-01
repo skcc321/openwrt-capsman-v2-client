@@ -1330,7 +1330,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
     for (int k = 0; k < n; k++) {
         struct own_entry *e = rows[k];
         char bridge[32] = "", mp[96], lnk[128];
-        if (!e->vlan || e->applied_len != e->start_len) continue;
+        if (e->applied_len != e->start_len) continue;   /* vlan 0 joins the --bridge bridge, if any */
         /* Same bridge name the shared writer would use (vap_bridge_if_present
          * honours a pre-existing br-vlanN/bond). */
         vap_bridge_if_present(e->ifname, e->vlan, bridge, sizeof(bridge));
