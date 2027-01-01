@@ -667,6 +667,59 @@ static void case_assoc_open_auth(void)
     assert(!rsn_assoc_needs_open_auth(1, NULL, 0));
 }
 
+/* F1: the kernel MFP flag follows the station, not the BSS. */
+static size_t assoc_with(uint8_t *fr, size_t n, uint8_t subtype_byte,
+                         const uint8_t *ie, size_t ielen, size_t hdr)
+{
+    assert(hdr + ielen <= n);
+    memset(fr, 0, hdr);
+    fr[0] = subtype_byte;
+    memcpy(fr + 10, "\x02\x11\x22\x33\x44\x55", 6);
+    if (ielen) memcpy(fr + hdr, ie, ielen);
+    return hdr + ielen;
+}
+
+static void case_sta_pmf(void)
+{
+    uint8_t fr[128], nopmf[sizeof(ie_psk_mfpc)];
+    const uint8_t sta[6] = { 2, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    size_t len;
+
+    memcpy(nopmf, ie_psk_mfpc, sizeof(nopmf));
+    nopmf[20] = 0x00;                            /* RSN caps: no MFPC */
+    /* PSK station with MFPC, plain AssocReq and ReassocReq (+6 byte AP addr) */
+    len = assoc_with(fr, sizeof(fr), 0x00, ie_psk_mfpc, sizeof(ie_psk_mfpc), 28);
+    assert(rsn_assoc_sta_mfpc(fr, len) == 1);
+    len = assoc_with(fr, sizeof(fr), 0x20, ie_psk_mfpc, sizeof(ie_psk_mfpc), 34);
+    assert(rsn_assoc_sta_mfpc(fr, len) == 1);
+    /* the defect: RSN IE without MFPC, and no RSN IE at all */
+    len = assoc_with(fr, sizeof(fr), 0x00, nopmf, sizeof(nopmf), 28);
+    assert(rsn_assoc_sta_mfpc(fr, len) == 0);
+    len = assoc_with(fr, sizeof(fr), 0x00, NULL, 0, 28);
+    assert(rsn_assoc_sta_mfpc(fr, len) == 0);
+    /* not an AssocReq (Auth), truncated, NULL */
+    len = assoc_with(fr, sizeof(fr), 0xb0, ie_psk_mfpc, sizeof(ie_psk_mfpc), 28);
+    assert(rsn_assoc_sta_mfpc(fr, len) == -1);
+    assert(rsn_assoc_sta_mfpc(fr, 20) == -1);
+    assert(rsn_assoc_sta_mfpc(NULL, 0) == -1);
+
+    /* decision: BSS offers PMF, station decides */
+    assert(rsn_sta_wants_mfp(1, sta));           /* never seen: BSS default */
+    rsn_sta_pmf_note(sta, 0);
+    assert(!rsn_sta_wants_mfp(1, sta));          /* F1: no PMF station */
+    rsn_sta_pmf_note(sta, 1);
+    assert(rsn_sta_wants_mfp(1, sta));
+    assert(!rsn_sta_wants_mfp(0, sta));          /* BSS without PMF */
+    rsn_sta_pmf_forget(sta);
+    assert(rsn_sta_pmf_lookup(sta) == -1);
+    /* table wraps without losing the newest entry */
+    for (int i = 0; i < 200; i++) {
+        uint8_t m[6] = { 2, 0, 0, 0, (uint8_t)(i >> 8), (uint8_t)i };
+        rsn_sta_pmf_note(m, i & 1);
+    }
+    { uint8_t m[6] = { 2, 0, 0, 0, 0, 199 }; assert(rsn_sta_pmf_lookup(m) == 1); }
+}
+
 int main(void)
 {
     case_psk();
@@ -687,6 +740,7 @@ int main(void)
     case_beacon_prot();
     case_truncation();
     case_assoc_open_auth();
+    case_sta_pmf();
     puts("RSN decision (PSK/MFPC/MFPR/SAE/OWE/PSK256/EAP/FT): PASS");
     return 0;
 }
