@@ -179,11 +179,16 @@ static int tls_read_stop(void *ctx, unsigned char *buf, size_t len)
     return r ? r : mbedtls_net_recv(ctx, buf, len);
 }
 
-/* mbedtls_net_send() is write(2): on a TCP connection the peer has reset it
- * raises SIGPIPE, and capagent has no SIGPIPE handler, so the whole agent
- * (and its adopted hostapds' supervisor) died silently the first time it wrote
- * after the manager vanished and came back.  send(MSG_NOSIGNAL) returns EPIPE
- * instead, which becomes a normal connection error and the reconnect loop. */
+/* mbedtls_net_send() is write(2): writing to a TCP connection the peer has
+ * reset can raise SIGPIPE, and capagent installs no SIGPIPE handler, so that
+ * write would terminate the whole agent silently instead of returning EPIPE.
+ * send(MSG_NOSIGNAL) returns EPIPE, which becomes a normal connection error
+ * and the reconnect loop.  This is the only socket write this changes.
+ *
+ * Evidence level: the crash is reproduced offline on a loopback reset
+ * (tests/test_tls_peer_reset.c).  That a SIGPIPE caused the silent agent exit
+ * seen in lab run 845 is a hypothesis consistent with the observations, not a
+ * captured crash: the exit status of that process was never recorded. */
 static int tls_send_nosignal(void *ctx, const unsigned char *buf, size_t len)
 {
     int fd = ((mbedtls_net_context *)ctx)->fd;

@@ -1,9 +1,14 @@
 /* Offline regression: the TLS write path must survive a manager that reset the
- * TCP connection (CHR stopped/restarted).  Before the fix the agent wrote with
- * mbedtls_net_send() = write(2), received SIGPIPE and died with no log line;
- * it never reached the reconnect loop.  No radio, manager or TLS needed: the
- * TLS BIO callback of the shipped code is driven over a real loopback TCP
- * connection whose peer resets. */
+ * TCP connection.  Writing with mbedtls_net_send() = write(2) to such a
+ * connection raises SIGPIPE, whose default action ends the process without a
+ * log line; the shipped BIO callback uses send(MSG_NOSIGNAL) and returns a
+ * connection error instead, so the agent reaches its reconnect loop.  No
+ * radio, manager or TLS needed: the TLS BIO callback of the shipped code is
+ * driven over a real loopback TCP connection whose peer resets.
+ *
+ * This shows the mechanism can kill the binary.  It does not show that this
+ * is what ended the agent in lab run 845 (its exit status was not recorded);
+ * that remains a hypothesis until a supervised run records the exit signal. */
 #define _GNU_SOURCE
 #undef NDEBUG
 #include <assert.h>
@@ -53,7 +58,7 @@ static int run_child(int fixed)
 
 int main(void)
 {
-    /* Control: the old path reproduces the defect (killed by SIGPIPE). */
+    /* Control: the old path is killed by SIGPIPE on a reset connection. */
     int st = run_child(0);
     assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGPIPE);
     /* Fixed path: a clean connection-reset error, process alive. */
