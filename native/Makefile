@@ -210,7 +210,7 @@ mfp-keyplane-test: tests/test_mfp_keyplane.c $(SRCS) $(HDRS)
 	timeout 20 $(W53_TEST_DIR)/test_mfp_keyplane
 # Offline: --bridge NAME for untagged on-CAP VAPs (fixture sysfs tree).
 .PHONY: bridge-test
-bridge-test: tests/test_bridge_option.c $(SRCS) $(HDRS)
+bridge-test: tests/test_bridge_option.c tests/test_bridge_init.sh $(SRCS) $(HDRS)
 	mkdir -p $(W53_TEST_DIR)/bridge
 	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
 	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
@@ -218,6 +218,8 @@ bridge-test: tests/test_bridge_option.c $(SRCS) $(HDRS)
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_bridge_option \
 	    tests/test_bridge_option.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	cd $(W53_TEST_DIR)/bridge && timeout 20 ../test_bridge_option
+	sh tests/test_bridge_init.sh "$(CURDIR)/../openwrt/capagent/files/capagent.init" \
+	    "$(CURDIR)/deploy/capagent.init" "$(CURDIR)/../openwrt/capagent/files/capagent.conf"
 # Offline: the manager tx power is applied for every hostapd start path.
 .PHONY: txpower-test
 txpower-test: tests/test_txpower_paths.c $(SRCS) $(HDRS)

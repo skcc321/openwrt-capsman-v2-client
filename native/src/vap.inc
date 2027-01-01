@@ -499,7 +499,7 @@ static void vap_bridge_if_present(const char *ifname, unsigned vlan,
     }
     char br[32], p[96];
     snprintf(br, sizeof(br), "br-vlan%u", vlan);
-    snprintf(p, sizeof(p), "/sys/class/net/%s", br);
+    snprintf(p, sizeof(p), VAP_SYSFS_NET "/%s", br);
     if (access(p, F_OK) != 0) {
         int rc = vap_bridge_create(br);
         if (rc == 0) {

@@ -1138,6 +1138,58 @@ static int vap_apply_phy_txpower(int phy)
     return 0;
 }
 
+/* F2: join one BSS to its bridge after hostapd is up.  One rule for every
+ * late-attach path (per-VAP hostapd, shared hostapd started without bridge=,
+ * adopted shared hostapd): the bridge comes from vap_bridge_if_present() --
+ * the VLAN bridge for a tagged BSS (manager VLAN wins), else the operator's
+ * existing --bridge for an untagged one, else none.  Idempotent: a BSS the
+ * kernel already reports as a port of that bridge is left alone (the 1 Hz
+ * reconcile calls this repeatedly).  Returns 1 when a SETLINK was issued. */
+static int vap_if_index_real(const char *name) { return (int)if_nametoindex(name); }
+static int (*g_bridge_ifindex)(const char *) = vap_if_index_real;
+static int (*g_bridge_setmaster)(int ifindex, int master) = vap_netdev_setmaster;
+
+static int vap_attach_bridge(int phy, const struct own_entry *e)
+{
+    char bridge[32] = "", mp[96], lnk[128];
+
+    vap_bridge_if_present(e->ifname, e->vlan, bridge, sizeof(bridge));
+    if (!bridge[0]) return 0;
+    int bidx = g_bridge_ifindex(bridge);
+    int idx = g_bridge_ifindex(e->ifname);
+    if (bidx <= 0 || idx <= 0) return 0;
+    snprintf(mp, sizeof(mp), VAP_SYSFS_NET "/%s/master", e->ifname);
+    ssize_t ln = readlink(mp, lnk, sizeof(lnk) - 1);
+    if (ln > 0) {
+        const char *bn;
+        lnk[ln] = 0;
+        bn = strrchr(lnk, '/');
+        bn = bn ? bn + 1 : lnk;
+        if (!strcmp(bn, bridge)) return 0;
+    }
+    int mr = g_bridge_setmaster(idx, bidx);
+    printf("vap: phy%d %s -> %s (rc=%d)\n", phy, e->ifname, bridge, mr);
+    fflush(stdout);
+    return 1;
+}
+
+/* Is hostapd's own bridge= omitted for this phy (so BSSes must be attached
+ * after start)?  Mirrors the writer in the hostapd config writer: a run tag, the
+ * CAPAGENT_NO_BRIDGE lab switch, or several logical radios on one real phy. */
+static int vap_bridge_late_mode(int phy, const struct cfg *c)
+{
+    return *ap_tag() || getenv("CAPAGENT_NO_BRIDGE") ||
+           real_phy_shared(phy, c->nradios);
+}
+
+static void vap_attach_shared_bridges(int phy, const struct cfg *c)
+{
+    if (!vap_bridge_late_mode(phy, c)) return;
+    for (int i = 0; i < OWN_MAX; i++)
+        if (vap_phy_row_cfg(&g_own[i], phy))
+            vap_attach_bridge(phy, &g_own[i]);
+}
+
 static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
                                  const struct he5_wide *wide)
 {
@@ -1352,27 +1404,8 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
      * printed an error every tick on an already-enslaved vif). */
     for (int k = 0; k < n; k++) {
         struct own_entry *e = rows[k];
-        char bridge[32] = "", mp[96], lnk[128];
-        if (e->applied_len != e->start_len) continue;   /* vlan 0 joins the --bridge bridge, if any */
-        /* Same bridge name the shared writer would use (vap_bridge_if_present
-         * honours a pre-existing br-vlanN/bond). */
-        vap_bridge_if_present(e->ifname, e->vlan, bridge, sizeof(bridge));
-        if (!bridge[0]) continue;
-        int bidx = if_nametoindex(bridge);
-        int idx = if_nametoindex(e->ifname);
-        if (bidx <= 0 || idx <= 0) continue;
-        snprintf(mp, sizeof(mp), "/sys/class/net/%s/master", e->ifname);
-        ssize_t ln = readlink(mp, lnk, sizeof(lnk) - 1);
-        if (ln > 0) {
-            const char *bn;
-            lnk[ln] = 0;
-            bn = strrchr(lnk, '/');
-            bn = bn ? bn + 1 : lnk;
-            if (!strcmp(bn, bridge)) continue;
-        }
-        int mr = vap_netdev_setmaster(idx, bidx);
-        printf("vap: phy%d %s -> %s (rc=%d)\n", phy, e->ifname, bridge, mr);
-        fflush(stdout);
+        if (e->applied_len != e->start_len) continue;   /* not in a live hostapd */
+        vap_attach_bridge(phy, e);
     }
     g_own_dirty = 1;
     own_save();
@@ -1565,6 +1598,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
                     if (!e->ifindex) e->ifindex = if_nametoindex(e->ifname);
                 }
                 vap_apply_phy_txpower(phy);   /* F3: this return skipped it */
+                vap_attach_shared_bridges(phy, c);   /* F2: adopted hostapd */
                 return (int)live;
             }
         }
@@ -1786,22 +1820,9 @@ static int vap_phy_apply(int phy, const struct cfg *c)
     vap_apply_phy_txpower(phy);
     /* Tagged (multi-identity) instances could not use hostapd's bridge= on
      * 5 GHz; the same is true when several logical radios share one real
-     * phy.  Join each BSS to its VLAN bridge now that it is up. */
-    if (*ap_tag() || getenv("CAPAGENT_NO_BRIDGE") ||
-        real_phy_shared(phy, c->nradios)) {
-        for (int i = 0; i < OWN_MAX; i++) {
-            struct own_entry *e = &g_own[i];
-            if (!vap_phy_row_cfg(e, phy) || !e->vlan) continue;
-            char br[32];
-            snprintf(br, sizeof(br), "br-vlan%u", e->vlan);
-            int bidx = if_nametoindex(br);
-            int idx = if_nametoindex(e->ifname);
-            if (bidx <= 0 || idx <= 0) continue;
-            int mr = vap_netdev_setmaster(idx, bidx);
-            printf("vap: phy%d %s -> %s (rc=%d)\n", phy, e->ifname, br, mr);
-            fflush(stdout);
-        }
-    }
+     * phy.  Join each BSS to its bridge now that it is up: the VLAN bridge
+     * for a tagged BSS, else the --bridge bridge (F2). */
+    vap_attach_shared_bridges(phy, c);
     printf("vap: phy%d hostapd up with %d BSS(es) pid=%d\n", phy, n, (int)hp);
     fflush(stdout);
     return hp > 0 ? (int)hp : -1;
