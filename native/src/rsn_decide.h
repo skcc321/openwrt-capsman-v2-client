@@ -166,6 +166,73 @@ static int rsn_assoc_needs_open_auth(int vap_external_auth, const uint8_t *fr,
     return ri.valid && !ri.akm_sae && !ri.akm_owe;
 }
 
+/* A station's own PMF capability, read from its (Re)AssocReq.  The kernel MFP
+ * station flag must follow what the *station* negotiated, not what the BSS
+ * offers: a PMF-capable BSS (ieee80211w=1) also admits stations without PMF,
+ * and flagging those makes the AP treat unprotected frames as protected.
+ * Returns 1 = RSN IE with MFPC, 0 = no RSN IE or RSN IE without MFPC,
+ * -1 = not an (Re)AssocReq / truncated (caller keeps its BSS-level default). */
+static int rsn_assoc_sta_mfpc(const uint8_t *fr, size_t len)
+{
+    struct rsn_info ri;
+    int subtype;
+    size_t hdr;
+
+    if (!fr || len < 24) return -1;
+    subtype = (fr[0] >> 4) & 0xf;
+    if ((fr[0] & 0x0c) != 0) return -1;         /* not a management frame */
+    if (subtype == 0) hdr = 28;                 /* cap, listen interval */
+    else if (subtype == 2) hdr = 34;            /* + current AP address */
+    else return -1;
+    if (len < hdr) return -1;
+    rsn_parse(fr + hdr, len - hdr, &ri);
+    return ri.valid && ri.mfpc ? 1 : 0;
+}
+
+/* Small per-station memory of that answer (addr2 of the AssocReq), so the
+ * PTK install that follows can decide per station.  Round-robin, 64 slots. */
+#define RSN_STA_PMF_SLOTS 64
+struct rsn_sta_pmf { uint8_t mac[6]; int8_t mfpc; uint8_t used; };
+static struct rsn_sta_pmf g_rsn_sta_pmf[RSN_STA_PMF_SLOTS];
+static unsigned g_rsn_sta_pmf_next;
+
+static void rsn_sta_pmf_note(const uint8_t mac[6], int mfpc)
+{
+    for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
+        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6)) {
+            g_rsn_sta_pmf[i].mfpc = (int8_t)mfpc;
+            return;
+        }
+    struct rsn_sta_pmf *e =
+        &g_rsn_sta_pmf[g_rsn_sta_pmf_next++ % RSN_STA_PMF_SLOTS];
+    memcpy(e->mac, mac, 6);
+    e->mfpc = (int8_t)mfpc;
+    e->used = 1;
+}
+
+/* 1 / 0 as noted, -1 = never seen this station's AssocReq. */
+static int rsn_sta_pmf_lookup(const uint8_t mac[6])
+{
+    for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
+        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6))
+            return g_rsn_sta_pmf[i].mfpc;
+    return -1;
+}
+
+static void rsn_sta_pmf_forget(const uint8_t mac[6])
+{
+    for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
+        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6))
+            g_rsn_sta_pmf[i].used = 0;
+}
+
+/* Should the kernel MFP flag be set for this station?  bss_mfp = the BSS
+ * advertises MFPC/MFPR.  Unknown station capability keeps the BSS default. */
+static int rsn_sta_wants_mfp(int bss_mfp, const uint8_t mac[6])
+{
+    return bss_mfp && rsn_sta_pmf_lookup(mac) != 0;
+}
+
 /* Turn a parsed IE into the hostapd decision.  sae_override is false when
  * the installed wpad lacks external_rsn_sae: then hostapd cannot suppress
  * its own SAE and the BSS must fall back to wpa=0 (the manager then still

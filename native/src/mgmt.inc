@@ -1197,12 +1197,18 @@ static void handle_201f(mbedtls_ssl_context *ssl, int port,
                  * machine, so hostapd cannot set the kernel MFP flag.  The
                  * manager's RSN caps are authoritative; set it before
                  * AUTHORIZED. */
-                if (want_mfp) {
+                /* F1: only a station that negotiated PMF gets the flag. */
+                if (rsn_sta_wants_mfp(want_mfp, smac)) {
                     int rm = nl_sta_mfp(ifindex, smac);
                     printf("0x201f: SET_STATION MFP %02x:%02x:%02x:%02x:%02x:%02x "
                            "ret=%d (%s)\n", smac[0], smac[1], smac[2],
                            smac[3], smac[4], smac[5], rm,
                            rm ? strerror(-rm) : "ok");
+                } else if (want_mfp) {
+                    printf("0x201f: SET_STATION MFP skipped for "
+                           "%02x:%02x:%02x:%02x:%02x:%02x (station did not "
+                           "negotiate PMF)\n", smac[0], smac[1], smac[2],
+                           smac[3], smac[4], smac[5]);
                 }
                 if (g_extmux) {
                     /* extmux sends EXT_AUTH_AUTHORIZE, checks the reply, retries,
@@ -1564,6 +1570,10 @@ static void xm_on_mgmt(void *ctx, const struct extmux_vap *v,
     }
     if (!freq) return;
     if (!band) band = band_code_for_freq(freq);
+    {   /* F1: remember what this station itself offered in its RSN IE. */
+        int sm = rsn_assoc_sta_mfpc(fr, len);
+        if (sm >= 0) rsn_sta_pmf_note(fr + 10, sm);
+    }
     printf("EXTMUX: 0x2018 %s port=0x%04x len=%zu freq=%u\n",
            ((fr[0] >> 4) & 0xf) == 11 ? "auth" :
            (((fr[0] >> 4) & 0xf) == 13 ? "action" : "assocreq"),
@@ -1585,6 +1595,7 @@ static int xm_on_delsta(void *ctx, const struct extmux_vap *v,
     struct xm_ctx *x = ctx;
     uint8_t b[BODY_MAX];
     size_t z = put_el(b, 0x08, mac, 6);
+    rsn_sta_pmf_forget(mac);
     printf("EXTMUX: 0x201a DELSTA %02x:%02x:%02x:%02x:%02x:%02x "
            "port=0x%04x\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
            v->port);
