@@ -14,9 +14,9 @@
 #undef main
 
 static const uint8_t STA[6] = { 2, 0, 0, 0, 0, 1 };
-static int n_set;
+static int n_set, n_clear;
 static int f_set(int ifindex, const uint8_t mac[6]) { (void)ifindex; (void)mac; n_set++; return 0; }
-static int f_clear(int ifindex, const uint8_t mac[6]) { (void)ifindex; (void)mac; return 0; }
+static int f_clear(int ifindex, const uint8_t mac[6]) { (void)ifindex; (void)mac; n_clear++; return 0; }
 
 static pid_t g_owned;
 static pid_t owned_pid(const char *ifname) { (void)ifname; return g_owned; }
@@ -80,14 +80,17 @@ int main(void)
     assert(g_kp.hostapd_sta(&c, "lo", STA, reply, sizeof(reply)) == 0);
     assert(strstr(reply, "flags=[AUTH]"));
     assert(rsn_hostapd_sta_state(reply) == RSN_HAPD_MFP);
-    n_set = 0;
-    assert(key_plane_sta_mfp(&c, &vp, lo, 1, STA) == 1 && n_set == 1);
+    /* B1: a hostapd [MFP] is no evidence (the patched external-SAE wpad sets it
+     * for every station): with no AssocReq seen, nothing is set or cleared */
+    n_set = n_clear = 0;
+    assert(key_plane_sta_mfp(&c, &vp, lo, 1, STA) == 0 && n_set == 0 && n_clear == 0);
     reap(g_owned);
 
-    /* 2. non-MFP station: hostapd's answer says no -> flag not set */
+    /* 2. non-MFP station: hostapd's answer (whole reply parsed) is negative
+     * evidence -> flag not set and a stale one cleared */
     g_owned = serve(dir, "lo", "02:00:00:00:00:01\nflags=[AUTH][ASSOC][AUTHORIZED][WMM]\naid=1\n");
-    n_set = 0;
-    assert(key_plane_sta_mfp(&c, &vp, lo, 1, STA) == 0 && n_set == 0);
+    n_set = n_clear = 0;
+    assert(key_plane_sta_mfp(&c, &vp, lo, 1, STA) == 0 && n_set == 0 && n_clear == 1);
     reap(g_owned);
 
     /* 3. the answer comes from a process that is not the owned hostapd */

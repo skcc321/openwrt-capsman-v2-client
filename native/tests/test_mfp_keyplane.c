@@ -156,35 +156,35 @@ int main(void)
     /* positive: PMF station of BSS 1 gets the flag (hostapd silent) */
     relay(0x0001, lo, 0, 0x00c0 & ~0x0040, 0);        /* MFPC only */
     hostapd_mode = -9;
-    expect(0x0001, 1, 0, 1);
+    expect(0x0001, 1, 0, 0);
 
     /* negative: station without PMF in the RSN IE -> no flag, stale one cleared */
     relay(0x0001, lo, 0, 0x0000, 0);
     hostapd_mode = -9;
-    expect(0x0001, 0, 1, 1);
+    expect(0x0001, 0, 1, 0);
     /* negative: no RSN IE at all */
     relay(0x0001, lo, 0, -1, 0);
-    expect(0x0001, 0, 1, 1);
+    expect(0x0001, 0, 1, 0);
 
     /* reassociation replaces the evidence: non-PMF -> PMF, and back */
     relay(0x0001, lo, 2, 0x0080, 0);
-    expect(0x0001, 1, 0, 1);
+    expect(0x0001, 1, 0, 0);
     relay(0x0001, lo, 2, 0x0000, 0);
-    expect(0x0001, 0, 1, 1);
+    expect(0x0001, 0, 1, 0);
 
     /* BSS scope: the same station non-PMF on BSS 1 is PMF on BSS 2, and a
      * DELSTA from BSS 2 does not touch BSS 1 */
     relay(0x0002, lo, 0, 0x0080, 0);
-    expect(0x0002, 1, 0, 1);
-    expect(0x0001, 0, 1, 1);
+    expect(0x0002, 1, 0, 0);
+    expect(0x0001, 0, 1, 0);
     delsta(0x0002, lo);
     expect(0x0002, 0, 0, 1);                 /* BSS 2 forgotten: unknown */
-    expect(0x0001, 0, 1, 1);                 /* BSS 1 still non-PMF */
+    expect(0x0001, 0, 1, 0);                 /* BSS 1 still non-PMF */
 
     /* a stale negative from the old BSS must not suppress a PMF flag on the
      * new one (roam): BSS 1 says "no PMF", BSS 2 sees a PMF association */
     relay(0x0002, lo, 0, 0x0080, 0);
-    expect(0x0002, 1, 0, 1);
+    expect(0x0002, 1, 0, 0);
 
     /* malformed / truncated request: unknown, never a stale or false answer */
     relay(0x0001, lo, 0, 0x0080, 0);         /* PMF evidence ... */
@@ -193,7 +193,7 @@ int main(void)
     /* an Auth frame is not an association: it changes nothing */
     relay(0x0001, lo, 0, 0x0080, 0);
     relay(0x0001, lo, 11, 0x0000, 0);
-    expect(0x0001, 1, 0, 1);
+    expect(0x0001, 1, 0, 0);
 
     /* unknown: relay restart / resync wiped history, or 64+ stations evicted
      * it: no flag is invented and none is cleared */
@@ -205,19 +205,30 @@ int main(void)
     relay(0x0002, lo, 0, 0x0080, 0);
     xm_on_vap_del(&g_x, 0x0001);
     expect(0x0001, 0, 0, 1);
-    expect(0x0002, 1, 0, 1);
+    expect(0x0002, 1, 0, 0);
 
-    /* the serving hostapd's accepted state beats the relayed request */
+    /* B1: the patched wpad reports [MFP] for EVERY station of an external-SAE
+     * BSS.  A station whose AssocReq had no PMF must NOT get the flag, and
+     * hostapd is not even asked when the AssocReq is known. */
     relay(0x0001, lo, 0, 0x0000, 0);
     hostapd_mode = RSN_HAPD_MFP;
-    expect(0x0001, 1, 0, 1);                 /* hostapd validated PMF */
+    n_query = 0;
+    expect(0x0001, 0, 1, 0);
+    assert(n_query == 0);
+    /* a PMF station: the AssocReq alone sets it, hostapd NO_MFP cannot veto */
     relay(0x0001, lo, 0, 0x0080, 0);
     hostapd_mode = RSN_HAPD_NO_MFP;
-    expect(0x0001, 0, 1, 1);                 /* hostapd validated no PMF */
+    expect(0x0001, 1, 0, 0);
+    /* AssocReq unknown: hostapd [MFP] is not evidence (nothing set) ... */
+    rsn_sta_pmf_reset();
+    hostapd_mode = RSN_HAPD_MFP;
+    expect(0x0001, 0, 0, 1);
     assert(!strcmp(last_query_if, "lo"));
-    hostapd_mode = RSN_HAPD_ABSENT;          /* not associated there: no answer */
-    relay(0x0001, lo, 0, 0x0080, 0);
-    expect(0x0001, 1, 0, 1);
+    /* ... but hostapd "no [MFP]" is negative evidence and clears */
+    hostapd_mode = RSN_HAPD_NO_MFP;
+    expect(0x0001, 0, 1, 1);
+    hostapd_mode = RSN_HAPD_ABSENT;          /* not associated there: unknown */
+    expect(0x0001, 0, 0, 1);
 
     /* required PMF is preserved even with no evidence at all, and is not
      * delayed by a hostapd query */

@@ -324,8 +324,10 @@ static int rsn_hostapd_sta_state(const char *reply)
 }
 
 /* The decision.  bss_mfpc/bss_mfpr = what the serving BSS advertises;
- * hostapd = rsn_hostapd_sta_state(); observed = rsn_sta_pmf_lookup() of the
- * relayed request for this BSS and station.
+ * observed = rsn_sta_pmf_lookup() of the relayed AssocReq for this BSS and
+ * station (primary evidence); hostapd = rsn_hostapd_sta_state(), used only
+ * when observed is unknown and only as negative evidence (a hostapd [MFP] is
+ * never trusted: external-SAE wpad sets it for every station).
  * Returns 1 = set the kernel MFP flag, 0 = do not.  *clear = 1 when the
  * negative is definite, so a flag that survived on a reused kernel station
  * is cleared.  UNKNOWN never sets and never clears. */
@@ -339,14 +341,14 @@ static int rsn_sta_mfp_decide(int bss_mfpc, int bss_mfpr, int hostapd,
         w = "BSS does not offer PMF";
     } else if (bss_mfpr) {
         set = 1; w = "BSS requires PMF";
-    } else if (hostapd == RSN_HAPD_MFP) {
-        set = 1; w = "hostapd accepted the station with PMF";
-    } else if (hostapd == RSN_HAPD_NO_MFP) {
-        clr = 1; w = "hostapd accepted the station without PMF";
     } else if (observed == RSN_PMF_YES) {
         set = 1; w = "station offered PMF in its AssocReq";
     } else if (observed == RSN_PMF_NO) {
         clr = 1; w = "station offered no PMF in its AssocReq";
+    } else if (hostapd == RSN_HAPD_NO_MFP) {
+        /* negative only: the patched wpad sets [MFP] for every station of an
+         * external-SAE BSS, so [MFP] proves nothing; its absence does */
+        clr = 1; w = "hostapd accepted the station without PMF";
     } else {
         w = "station PMF unknown (no hostapd answer, no AssocReq seen)";
     }

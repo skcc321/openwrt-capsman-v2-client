@@ -781,12 +781,14 @@ static void case_sta_mfp_decide(void)
     /* required PMF is preserved whatever evidence says (or lacks) */
     assert(rsn_sta_mfp_decide(1, 1, RSN_HAPD_NA, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
     assert(rsn_sta_mfp_decide(1, 1, RSN_HAPD_NO_MFP, RSN_PMF_NO, &clr, &why) && !clr);
-    /* optional PMF: the serving hostapd wins */
-    assert(rsn_sta_mfp_decide(1, 0, RSN_HAPD_MFP, RSN_PMF_NO, &clr, &why) && !clr);
-    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_NO_MFP, RSN_PMF_YES, &clr, &why) && clr);
-    /* then the association-scoped AssocReq */
+    /* optional PMF: the AssocReq is primary; a hostapd [MFP] is never evidence */
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_MFP, RSN_PMF_NO, &clr, &why) && clr);
+    assert(rsn_sta_mfp_decide(1, 0, RSN_HAPD_NO_MFP, RSN_PMF_YES, &clr, &why) && !clr);
     assert(rsn_sta_mfp_decide(1, 0, RSN_HAPD_NA, RSN_PMF_YES, &clr, &why) && !clr);
     assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_ABSENT, RSN_PMF_NO, &clr, &why) && clr);
+    /* AssocReq unknown: hostapd only as negative evidence */
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_MFP, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_NO_MFP, RSN_PMF_UNKNOWN, &clr, &why) && clr);
     /* unknown everywhere: no flag invented, no flag cleared */
     assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_NA, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
     assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_ABSENT, RSN_PMF_UNKNOWN, &clr, &why) && !clr);

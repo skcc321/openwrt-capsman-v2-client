@@ -1131,7 +1131,10 @@ static int key_plane_sta_mfp(const struct cfg *c, const struct vap *kvp,
     const char *why = "";
 
     if (!kvp || !kvp->mfp) return 0;     /* BSS does not offer PMF */
+    /* AssocReq is primary; ask hostapd only when it is unknown (negative
+     * evidence only, see rsn_sta_mfp_decide) */
     if (!kvp->mfpr && kvp->ifname[0] &&
+        rsn_sta_pmf_lookup(port, smac) == RSN_PMF_UNKNOWN &&
         g_kp.hostapd_sta(c, kvp->ifname, smac, reply, sizeof(reply)) >= 0)
         hs = rsn_hostapd_sta_state(reply);
     set = rsn_sta_mfp_decide(kvp->mfp, kvp->mfpr, hs,
