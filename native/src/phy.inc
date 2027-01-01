@@ -1101,6 +1101,43 @@ static void vap_pervap_prune_phy(int phy, struct own_entry **rows, int n)
     }
 }
 
+/* The manager's tx power (0x500b TLV 0x61) is a radio setting applied through
+ * nl80211 once a BSS of the phy is live.  Every hostapd start resets the
+ * driver default, and a start can be taken by several paths (fresh start,
+ * "live hostapd already carries every row", adoption after a restart), so the
+ * apply is keyed by (hostapd pid, dbm) and is called from all of them plus the
+ * reconcile tick: it is idempotent and free when nothing changed.  The setter
+ * is a pointer only so a host test can observe the calls. */
+static int (*g_txpower_setter)(int ifindex, int dbm) = nl_set_txpower;
+
+static int vap_apply_phy_txpower(int phy)
+{
+    static struct { int pid; int dbm; } done[MAX_RADIOS];
+
+    if (phy < 0 || phy >= MAX_RADIOS) return 0;
+    int dbm = g_phy_txpower[phy];
+    if (dbm > 40) dbm = 0;           /* implausible = no explicit setting */
+    for (int i = 0; i < OWN_MAX; i++) {
+        struct own_entry *e = &g_own[i];
+        if (!e->used || e->retiring || e->ifindex <= 0 || e->pid <= 0 ||
+            (e->port >> 8) != phy)
+            continue;
+        if (done[phy].pid == e->pid && done[phy].dbm == dbm &&
+            done[phy].pid)
+            return 0;
+        int tr = g_txpower_setter(e->ifindex, dbm);
+        if (tr == 0) {
+            done[phy].pid = e->pid;
+            done[phy].dbm = dbm;
+        }
+        if (dbm > 0)
+            printf("vap: phy%d tx-power %d dBm (nl80211 ret=%d)\n", phy, dbm, tr);
+        fflush(stdout);
+        return 1;
+    }
+    return 0;
+}
+
 static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
                                  const struct he5_wide *wide)
 {
@@ -1306,21 +1343,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
         fflush(stdout);
     }
 
-    /* The manager's tx power is a radio setting; apply it once, through any
-     * live BSS of the phy. */
-    if (phy >= 0 && phy < MAX_RADIOS) {
-        int dbm = g_phy_txpower[phy];
-        if (dbm > 40) dbm = 0;
-        for (int k = 0; k < n; k++) {
-            if (rows[k]->pid > 0 && rows[k]->ifindex > 0) {
-                int tr = nl_set_txpower(rows[k]->ifindex, dbm);
-                if (dbm > 0)
-                    printf("vap: phy%d tx-power %d dBm (nl80211 ret=%d)\n",
-                           phy, dbm, tr);
-                break;
-            }
-        }
-    }
+    vap_apply_phy_txpower(phy);
     /* bridge= was deliberately omitted from every single-BSS config: a
      * bridged AP vif is EBUSY when a sibling AP is already up on mt76x2e.
      * Join the VLAN bridge only after the BSS is AP-ENABLED, and only when
@@ -1541,6 +1564,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
                     e->pid = (int)live;
                     if (!e->ifindex) e->ifindex = if_nametoindex(e->ifname);
                 }
+                vap_apply_phy_txpower(phy);   /* F3: this return skipped it */
                 return (int)live;
             }
         }
@@ -1759,24 +1783,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
         g_own_dirty = 1;
         own_save();
     }
-    /* The manager's tx power is a radio setting (0x500b TLV 0x61).  It is
-     * applied after the BSS exists because nl80211 needs a live wdev, and
-     * values outside a plausible dBm range mean "no explicit setting". */
-    if (phy >= 0 && phy < MAX_RADIOS) {
-        int dbm = g_phy_txpower[phy];
-        if (dbm > 40) dbm = 0;
-        for (int i = 0; i < OWN_MAX; i++) {
-            struct own_entry *e = &g_own[i];
-            if (e->used && e->active && e->ifindex > 0 &&
-                (e->port >> 8) == phy) {
-                int tr = nl_set_txpower(e->ifindex, dbm);
-                if (dbm > 0)
-                    printf("vap: phy%d tx-power %d dBm (nl80211 ret=%d)\n",
-                           phy, dbm, tr);
-                break;
-            }
-        }
-    }
+    vap_apply_phy_txpower(phy);
     /* Tagged (multi-identity) instances could not use hostapd's bridge= on
      * 5 GHz; the same is true when several logical radios share one real
      * phy.  Join each BSS to its VLAN bridge now that it is up. */

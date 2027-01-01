@@ -190,6 +190,16 @@ sigterm-test: tests/test_sigterm.c $(SRCS) $(HDRS)
 	    timeout 20 ../test_sigterm init-restart "$$init" || exit; done
 	cd $(W53_TEST_DIR)/stop && timeout 20 ../test_sigterm init-stop "$(CURDIR)/../openwrt/capagent/files/capagent.init"
 
+# Offline: the manager tx power is applied for every hostapd start path.
+.PHONY: txpower-test
+txpower-test: tests/test_txpower_paths.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_txpower_paths \
+	    tests/test_txpower_paths.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	timeout 20 $(W53_TEST_DIR)/test_txpower_paths
+
 # Offline HE20 test uses the complete production translation unit on HOSTCC.
 .PHONY: m1-he20-test
 m1-he20-test: tests/test_m1_he20.c $(SRCS) $(HDRS)
