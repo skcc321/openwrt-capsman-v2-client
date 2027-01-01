@@ -578,6 +578,24 @@ static int nl_sta_mfp(int ifindex, const uint8_t mac[6])
     return nl_send_ack(g_nl_cmd_fd, &m);
 }
 
+/* F1: drop the MFP flag again.  A station that reassociates without PMF can
+ * reuse a kernel station that still carries the flag from the previous
+ * association; skipping the set does not clear it. */
+static int nl_sta_mfp_clear(int ifindex, const uint8_t mac[6])
+{
+    if (ifindex <= 0) return -EINVAL;
+    struct nl_buf m;
+    struct nl80211_sta_flag_update upd;
+    memset(&upd, 0, sizeof(upd));
+    upd.mask = 1u << NL80211_STA_FLAG_MFP;
+    upd.set  = 0;
+    nlb_init(&m, NL80211_CMD_SET_STATION, NLM_F_ACK);
+    nlb_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifindex);
+    nlb_put(&m, NL80211_ATTR_MAC, mac, 6);
+    nlb_put(&m, NL80211_ATTR_STA_FLAGS2, &upd, sizeof(upd));
+    return nl_send_ack(g_nl_cmd_fd, &m);
+}
+
 /* Inject a bare EAPOL frame (EAPOL header first) to one station. */
 static int nl_control_port_tx(int ifindex, const uint8_t mac[6],
                               const uint8_t *eapol, size_t len)

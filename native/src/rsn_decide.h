@@ -166,71 +166,193 @@ static int rsn_assoc_needs_open_auth(int vap_external_auth, const uint8_t *fr,
     return ri.valid && !ri.akm_sae && !ri.akm_owe;
 }
 
-/* A station's own PMF capability, read from its (Re)AssocReq.  The kernel MFP
- * station flag must follow what the *station* negotiated, not what the BSS
- * offers: a PMF-capable BSS (ieee80211w=1) also admits stations without PMF,
- * and flagging those makes the AP treat unprotected frames as protected.
- * Returns 1 = RSN IE with MFPC, 0 = no RSN IE or RSN IE without MFPC,
- * -1 = not an (Re)AssocReq / truncated (caller keeps its BSS-level default). */
-static int rsn_assoc_sta_mfpc(const uint8_t *fr, size_t len)
-{
-    struct rsn_info ri;
-    int subtype;
-    size_t hdr;
+/* ---- F1: per-station PMF decision for the kernel MFP station flag --------
+ *
+ * The kernel MFP station flag must follow what the *station* negotiated with
+ * the *serving BSS*, not what the BSS offers: a PMF-capable BSS
+ * (ieee80211w=1) also admits stations without PMF, and flagging those makes
+ * the AP drop their unprotected frames.  Three sources, strongest first:
+ *   1. the serving hostapd's own accepted state (`STA <mac>` flags: it
+ *      validated the station's RSN selection and set or cleared its MFP flag);
+ *   2. what the station offered in the (Re)AssocReq relayed for that exact
+ *      (BSS port, station) pair, remembered per association;
+ *   3. nothing: "unknown", which never invents a negotiated flag.
+ * A BSS that *requires* PMF (MFPR) needs no per-station evidence: hostapd
+ * refuses a station without it, so every associated station negotiated it. */
 
-    if (!fr || len < 24) return -1;
+#define RSN_PMF_UNKNOWN (-1)
+#define RSN_PMF_NO       0
+#define RSN_PMF_YES      1
+
+/* Station PMF capability from a (Re)AssocReq frame.  Unlike rsn_parse() this
+ * is strict: anything malformed, truncated or not an AssocReq is UNKNOWN
+ * (never a definite NO), so a bad frame cannot create false evidence.
+ * RSN_PMF_NO = well-formed IE list with no RSN IE, or an RSN IE without MFPC. */
+static int rsn_assoc_sta_pmf(const uint8_t *fr, size_t len)
+{
+    size_t p, hdr;
+    int subtype;
+
+    if (!fr || len < 24) return RSN_PMF_UNKNOWN;
+    if ((fr[0] & 0x0c) != 0) return RSN_PMF_UNKNOWN;    /* not management */
     subtype = (fr[0] >> 4) & 0xf;
-    if ((fr[0] & 0x0c) != 0) return -1;         /* not a management frame */
     if (subtype == 0) hdr = 28;                 /* cap, listen interval */
     else if (subtype == 2) hdr = 34;            /* + current AP address */
-    else return -1;
-    if (len < hdr) return -1;
-    rsn_parse(fr + hdr, len - hdr, &ri);
-    return ri.valid && ri.mfpc ? 1 : 0;
+    else return RSN_PMF_UNKNOWN;
+    if (len < hdr) return RSN_PMF_UNKNOWN;
+    for (p = hdr; p < len; ) {
+        uint8_t id, l;
+        if (p + 2 > len) return RSN_PMF_UNKNOWN;
+        id = fr[p]; l = fr[p + 1];
+        if (p + 2 + l > len) return RSN_PMF_UNKNOWN;       /* overrun */
+        if (id == 48) {                                  /* RSN IE */
+            const uint8_t *r = fr + p + 2;
+            size_t n = l, k = 6;         /* version(2) + group suite(4) */
+            size_t cnt;
+            if (n < 8) return RSN_PMF_UNKNOWN;
+            cnt = (size_t)(r[k] | (r[k + 1] << 8));  /* pairwise count */
+            k += 2;
+            if (k + 4 * cnt > n) return RSN_PMF_UNKNOWN;
+            k += 4 * cnt;
+            if (k + 2 > n) return RSN_PMF_UNKNOWN;
+            cnt = (size_t)(r[k] | (r[k + 1] << 8));  /* AKM count */
+            k += 2;
+            if (k + 4 * cnt > n) return RSN_PMF_UNKNOWN;
+            k += 4 * cnt;
+            if (k + 2 > n) return RSN_PMF_UNKNOWN;   /* no capabilities */
+            return (r[k] | (r[k + 1] << 8)) & 0x0080 ? RSN_PMF_YES
+                                                      : RSN_PMF_NO;
+        }
+        p += 2 + (size_t)l;
+    }
+    return RSN_PMF_NO;
 }
 
-/* Small per-station memory of that answer (addr2 of the AssocReq), so the
- * PTK install that follows can decide per station.  Round-robin, 64 slots. */
+/* Association-scoped memory: one record per (BSS port, station MAC).  Every
+ * relayed (Re)AssocReq replaces the previous record for that pair, so a
+ * reassociation or a malformed request can never leave older evidence behind
+ * (it is stored as UNKNOWN).  DELSTA forgets only the port it names; a VAP
+ * removal forgets its port; a relay restart/resync forgets everything.  A
+ * full table evicts round-robin, which only ever produces UNKNOWN. */
 #define RSN_STA_PMF_SLOTS 64
-struct rsn_sta_pmf { uint8_t mac[6]; int8_t mfpc; uint8_t used; };
+struct rsn_sta_pmf {
+    uint16_t port;
+    uint8_t mac[6];
+    int8_t pmf;
+    uint8_t used;
+    uint32_t gen;
+};
 static struct rsn_sta_pmf g_rsn_sta_pmf[RSN_STA_PMF_SLOTS];
 static unsigned g_rsn_sta_pmf_next;
+static uint32_t g_rsn_sta_pmf_gen;
 
-static void rsn_sta_pmf_note(const uint8_t mac[6], int mfpc)
+static struct rsn_sta_pmf *rsn_sta_pmf_find(uint16_t port, const uint8_t mac[6])
 {
     for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
-        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6)) {
-            g_rsn_sta_pmf[i].mfpc = (int8_t)mfpc;
-            return;
-        }
-    struct rsn_sta_pmf *e =
-        &g_rsn_sta_pmf[g_rsn_sta_pmf_next++ % RSN_STA_PMF_SLOTS];
+        if (g_rsn_sta_pmf[i].used && g_rsn_sta_pmf[i].port == port &&
+            !memcmp(g_rsn_sta_pmf[i].mac, mac, 6))
+            return &g_rsn_sta_pmf[i];
+    return NULL;
+}
+
+/* Record one relayed (Re)AssocReq: pmf = rsn_assoc_sta_pmf() of that frame
+ * (UNKNOWN included, so it overwrites older evidence). */
+static void rsn_sta_pmf_note(uint16_t port, const uint8_t mac[6], int pmf)
+{
+    struct rsn_sta_pmf *e = rsn_sta_pmf_find(port, mac);
+    if (!e) e = &g_rsn_sta_pmf[g_rsn_sta_pmf_next++ % RSN_STA_PMF_SLOTS];
+    e->port = port;
     memcpy(e->mac, mac, 6);
-    e->mfpc = (int8_t)mfpc;
+    e->pmf = (int8_t)(pmf == RSN_PMF_YES ? RSN_PMF_YES :
+                      pmf == RSN_PMF_NO ? RSN_PMF_NO : RSN_PMF_UNKNOWN);
     e->used = 1;
+    e->gen = ++g_rsn_sta_pmf_gen;
 }
 
-/* 1 / 0 as noted, -1 = never seen this station's AssocReq. */
-static int rsn_sta_pmf_lookup(const uint8_t mac[6])
+static int rsn_sta_pmf_lookup(uint16_t port, const uint8_t mac[6])
 {
-    for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
-        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6))
-            return g_rsn_sta_pmf[i].mfpc;
-    return -1;
+    struct rsn_sta_pmf *e = rsn_sta_pmf_find(port, mac);
+    return e ? e->pmf : RSN_PMF_UNKNOWN;
 }
 
-static void rsn_sta_pmf_forget(const uint8_t mac[6])
+static void rsn_sta_pmf_forget(uint16_t port, const uint8_t mac[6])
+{
+    struct rsn_sta_pmf *e = rsn_sta_pmf_find(port, mac);
+    if (e) e->used = 0;
+}
+
+static void rsn_sta_pmf_forget_port(uint16_t port)
 {
     for (int i = 0; i < RSN_STA_PMF_SLOTS; i++)
-        if (g_rsn_sta_pmf[i].used && !memcmp(g_rsn_sta_pmf[i].mac, mac, 6))
+        if (g_rsn_sta_pmf[i].used && g_rsn_sta_pmf[i].port == port)
             g_rsn_sta_pmf[i].used = 0;
 }
 
-/* Should the kernel MFP flag be set for this station?  bss_mfp = the BSS
- * advertises MFPC/MFPR.  Unknown station capability keeps the BSS default. */
-static int rsn_sta_wants_mfp(int bss_mfp, const uint8_t mac[6])
+static void rsn_sta_pmf_reset(void)
 {
-    return bss_mfp && rsn_sta_pmf_lookup(mac) != 0;
+    memset(g_rsn_sta_pmf, 0, sizeof(g_rsn_sta_pmf));
+    g_rsn_sta_pmf_next = 0;
+}
+
+/* Serving hostapd's answer to `STA <mac>` (text reply).  hostapd prints
+ * "<mac>\nflags=[AUTH][ASSOC]...[MFP]..." (ap_sta_flags_txt). */
+#define RSN_HAPD_NA      (-1)   /* no usable reply (query failed, odd text) */
+#define RSN_HAPD_ABSENT    0    /* station not associated / not known */
+#define RSN_HAPD_NO_MFP    1    /* associated, no [MFP]: validated without */
+#define RSN_HAPD_MFP       2    /* associated and [MFP]: validated with PMF */
+static int rsn_hostapd_sta_state(const char *reply)
+{
+    const char *f, *e;
+    int assoc = 0, mfp = 0;
+
+    if (!reply || !reply[0]) return RSN_HAPD_NA;
+    if (!strncmp(reply, "FAIL", 4)) return RSN_HAPD_ABSENT;
+    f = strstr(reply, "flags=");
+    if (!f) return RSN_HAPD_NA;
+    f += 6;
+    e = f + strcspn(f, "\r\n");
+    for (const char *q = f; q < e; q++)         /* flags are [TOKEN]s only */
+        if (*q != '[' && *q != ']' && !(*q >= 'A' && *q <= 'Z') &&
+            !(*q >= '0' && *q <= '9') && *q != '_' && *q != '-')
+            return RSN_HAPD_NA;
+    for (const char *q = f; q < e; q++) {
+        if (!strncmp(q, "[ASSOC]", 7)) assoc = 1;
+        if (!strncmp(q, "[MFP]", 5)) mfp = 1;
+    }
+    if (!assoc) return RSN_HAPD_ABSENT;
+    return mfp ? RSN_HAPD_MFP : RSN_HAPD_NO_MFP;
+}
+
+/* The decision.  bss_mfpc/bss_mfpr = what the serving BSS advertises;
+ * hostapd = rsn_hostapd_sta_state(); observed = rsn_sta_pmf_lookup() of the
+ * relayed request for this BSS and station.
+ * Returns 1 = set the kernel MFP flag, 0 = do not.  *clear = 1 when the
+ * negative is definite, so a flag that survived on a reused kernel station
+ * is cleared.  UNKNOWN never sets and never clears. */
+static int rsn_sta_mfp_decide(int bss_mfpc, int bss_mfpr, int hostapd,
+                              int observed, int *clear, const char **why)
+{
+    const char *w;
+    int set = 0, clr = 0;
+
+    if (!bss_mfpc && !bss_mfpr) {
+        w = "BSS does not offer PMF";
+    } else if (bss_mfpr) {
+        set = 1; w = "BSS requires PMF";
+    } else if (hostapd == RSN_HAPD_MFP) {
+        set = 1; w = "hostapd accepted the station with PMF";
+    } else if (hostapd == RSN_HAPD_NO_MFP) {
+        clr = 1; w = "hostapd accepted the station without PMF";
+    } else if (observed == RSN_PMF_YES) {
+        set = 1; w = "station offered PMF in its AssocReq";
+    } else if (observed == RSN_PMF_NO) {
+        clr = 1; w = "station offered no PMF in its AssocReq";
+    } else {
+        w = "station PMF unknown (no hostapd answer, no AssocReq seen)";
+    }
+    if (clear) *clear = clr;
+    if (why) *why = w;
+    return set;
 }
 
 /* Turn a parsed IE into the hostapd decision.  sae_override is false when

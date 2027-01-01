@@ -1071,6 +1071,81 @@ static int class_idx_from(const uint8_t *v, size_t n)
     return -1;
 }
 
+/* Kernel/hostapd operations of the 0x201f key plane.  Production points at
+ * the real nl80211 and hostapd-ctrl calls; a host test swaps them to observe
+ * what the real handler decides (no radio, netlink or hostapd needed). */
+static int cap_hostapd_query(const struct cfg *c, const char *ifname,
+                             const char *cmd, char *reply, size_t rlen,
+                             pid_t peer);
+static int kp_hostapd_sta(const struct cfg *c, const char *ifname,
+                          const uint8_t mac[6], char *reply, size_t rlen)
+{
+    char cmd[48];
+    snprintf(cmd, sizeof(cmd), "STA %02x:%02x:%02x:%02x:%02x:%02x\n",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return cap_hostapd_query(c, ifname, cmd, reply, rlen, 0);
+}
+static int kp_ext_authorize(const struct cfg *c, int ifindex,
+                            const uint8_t mac[6])
+{
+    ext_auth_authorize(c, ifindex, mac);
+    return 0;
+}
+struct key_plane_ops {
+    int (*cmd_open)(void);
+    int (*install_key)(int ifindex, const uint8_t *mac, int idx,
+                       uint32_t cipher, const uint8_t *key, size_t klen,
+                       const uint8_t *seq, size_t slen, int group);
+    int (*set_default)(int ifindex, int idx, int group, int is_igtk);
+    int (*sta_mfp)(int ifindex, const uint8_t mac[6]);
+    int (*sta_mfp_clear)(int ifindex, const uint8_t mac[6]);
+    int (*sta_authorize)(int ifindex, const uint8_t mac[6]);
+    int (*ext_authorize)(const struct cfg *c, int ifindex,
+                         const uint8_t mac[6]);
+    /* `STA <mac>` on the serving hostapd; < 0 = no reply */
+    int (*hostapd_sta)(const struct cfg *c, const char *ifname,
+                       const uint8_t mac[6], char *reply, size_t rlen);
+};
+static struct key_plane_ops g_kp = {
+    nl_cmd_open, nl_install_key, nl_set_default, nl_sta_mfp, nl_sta_mfp_clear,
+    nl_sta_authorize, kp_ext_authorize, kp_hostapd_sta,
+};
+
+/* F1: the kernel MFP station flag for a station whose PTK was just installed.
+ * Decided from the serving BSS (its MFPC/MFPR), the serving hostapd's
+ * accepted state and the AssocReq relayed for this BSS and station; see
+ * rsn_sta_mfp_decide().  Returns 1 when the flag was requested. */
+static int key_plane_sta_mfp(const struct cfg *c, const struct vap *kvp,
+                             int ifindex, uint16_t port, const uint8_t smac[6])
+{
+    char reply[1024] = "";
+    int hs = RSN_HAPD_NA, clear = 0, set;
+    const char *why = "";
+
+    if (!kvp || !kvp->mfp) return 0;     /* BSS does not offer PMF */
+    if (!kvp->mfpr && kvp->ifname[0] &&
+        g_kp.hostapd_sta(c, kvp->ifname, smac, reply, sizeof(reply)) >= 0)
+        hs = rsn_hostapd_sta_state(reply);
+    set = rsn_sta_mfp_decide(kvp->mfp, kvp->mfpr, hs,
+                             rsn_sta_pmf_lookup(port, smac), &clear, &why);
+    if (set) {
+        int rm = g_kp.sta_mfp(ifindex, smac);
+        printf("0x201f: SET_STATION MFP %02x:%02x:%02x:%02x:%02x:%02x "
+               "ret=%d (%s) [%s]\n", smac[0], smac[1], smac[2], smac[3],
+               smac[4], smac[5], rm, rm ? strerror(-rm) : "ok", why);
+    } else if (clear) {
+        int rm = g_kp.sta_mfp_clear(ifindex, smac);
+        printf("0x201f: MFP not set, stale flag cleared "
+               "%02x:%02x:%02x:%02x:%02x:%02x ret=%d [%s]\n", smac[0],
+               smac[1], smac[2], smac[3], smac[4], smac[5], rm, why);
+    } else {
+        printf("0x201f: MFP flag left untouched for "
+               "%02x:%02x:%02x:%02x:%02x:%02x [%s]\n", smac[0], smac[1],
+               smac[2], smac[3], smac[4], smac[5], why);
+    }
+    return set;
+}
+
 static void handle_201f(mbedtls_ssl_context *ssl, int port,
                         const uint8_t *body, size_t len, const struct cfg *c)
 {
@@ -1148,14 +1223,17 @@ static void handle_201f(mbedtls_ssl_context *ssl, int port,
        reconnect recreated has a new ifindex; the cached one makes NEW_KEY
        fail with -ENODEV/-ENETDOWN (or hit a recycled, unrelated netdev). */
     int ifindex = vap_refresh_ifindex(xm_canon_port(port), mac, &refreshed);
-    if (ifindex <= 0 || nl_cmd_open() != 0) {
+    if (ifindex <= 0 || g_kp.cmd_open() != 0) {
         printf("0x201f: no ifindex/nl80211 for port 0x%04x\n", port);
         fflush(stdout);
         return;
     }
 
-    struct vap *kvp = vap_by_ifindex(ifindex);
-    int want_mfp = kvp && kvp->mfp;
+    /* F1: the BSS of THIS port decides (its MFPC/MFPR); only fall back to the
+     * ifindex lookup when the port has no registry row. */
+    struct vap *kvp = vap_get(((int)xm_canon_port(port) >> 8) & 0x0f,
+                              (int)xm_canon_port(port) & 0xff);
+    if (!kvp || kvp->ifindex != ifindex) kvp = vap_by_ifindex(ifindex);
     /* W46: manager order is group keys first (GTK idx1 default-multicast,
      * then IGTK idx4 default-mgmt), then the pairwise PTK.  Do not depend on
      * the wire order of the 0x50 descriptors: install in three explicit
@@ -1180,36 +1258,24 @@ static void handle_201f(mbedtls_ssl_context *ssl, int port,
             if (is_igtk && cipher == 0x000fac04u)
                 cipher = 0x000fac06u;      /* BIP-CMAC-128 (T4 §3.4) */
 
-            int r = nl_install_key(ifindex, pairwise ? smac : NULL, idx,
-                                   cipher, d->key, d->klen, d->seq, d->slen,
-                                   pairwise ? 0 : 1);
+            int r = g_kp.install_key(ifindex, pairwise ? smac : NULL, idx,
+                                     cipher, d->key, d->klen, d->seq, d->slen,
+                                     pairwise ? 0 : 1);
             printf("0x201f: NEW_KEY %s idx=%d cipher=%06x len=%zu ifindex=%d "
                    "ret=%d (%s)\n", pairwise ? "PAIRWISE" :
                    (is_igtk ? "IGTK/BIGTK" : "GROUP"), idx, cipher, d->klen,
                    ifindex, r, r ? strerror(-r) : "ok");
             if (!pairwise) {
-                int r2 = nl_set_default(ifindex, idx, 1, is_igtk);
+                int r2 = g_kp.set_default(ifindex, idx, 1, is_igtk);
                 printf("0x201f: SET_KEY default idx=%d %s ret=%d (%s)\n", idx,
                        is_igtk ? (idx >= 6 ? "beacon" : "mgmt") : "group",
                        r2, r2 ? strerror(-r2) : "ok");
             } else if (r == 0 || r == -EEXIST) {
                 /* W46: external-SAE VAPs never run hostapd's local RSN state
-                 * machine, so hostapd cannot set the kernel MFP flag.  The
-                 * manager's RSN caps are authoritative; set it before
-                 * AUTHORIZED. */
-                /* F1: only a station that negotiated PMF gets the flag. */
-                if (rsn_sta_wants_mfp(want_mfp, smac)) {
-                    int rm = nl_sta_mfp(ifindex, smac);
-                    printf("0x201f: SET_STATION MFP %02x:%02x:%02x:%02x:%02x:%02x "
-                           "ret=%d (%s)\n", smac[0], smac[1], smac[2],
-                           smac[3], smac[4], smac[5], rm,
-                           rm ? strerror(-rm) : "ok");
-                } else if (want_mfp) {
-                    printf("0x201f: SET_STATION MFP skipped for "
-                           "%02x:%02x:%02x:%02x:%02x:%02x (station did not "
-                           "negotiate PMF)\n", smac[0], smac[1], smac[2],
-                           smac[3], smac[4], smac[5]);
-                }
+                 * machine, so hostapd cannot set the kernel MFP flag itself.
+                 * F1: set it only for a station that negotiated PMF with
+                 * this BSS (required-PMF BSSes: always), before AUTHORIZED. */
+                key_plane_sta_mfp(c, kvp, ifindex, xm_canon_port(port), smac);
                 if (g_extmux) {
                     /* extmux sends EXT_AUTH_AUTHORIZE, checks the reply, retries,
                      * and drives the CAP-side 4-way timeout on failure. */
@@ -1218,12 +1284,12 @@ static void handle_201f(mbedtls_ssl_context *ssl, int port,
                            "port=0x%04x\n", xp);
                     extmux_ptk_installed(g_extmux, xp, smac);
                 } else {
-                    int ra = nl_sta_authorize(ifindex, smac);
+                    int ra = g_kp.sta_authorize(ifindex, smac);
                     printf("0x201f: SET_STATION AUTHORIZED %02x:%02x:%02x:%02x:%02x:%02x "
                            "ret=%d (%s)\n", smac[0], smac[1], smac[2], smac[3],
                            smac[4], smac[5], ra, ra ? strerror(-ra) : "ok");
                     if (ra == 0 || ra == -EEXIST)
-                        ext_auth_authorize(c, ifindex, smac);
+                        g_kp.ext_authorize(c, ifindex, smac);
                 }
             } else {
                 printf("0x201f: PTK install failed, station not authorized\n");
@@ -1570,9 +1636,12 @@ static void xm_on_mgmt(void *ctx, const struct extmux_vap *v,
     }
     if (!freq) return;
     if (!band) band = band_code_for_freq(freq);
-    {   /* F1: remember what this station itself offered in its RSN IE. */
-        int sm = rsn_assoc_sta_mfpc(fr, len);
-        if (sm >= 0) rsn_sta_pmf_note(fr + 10, sm);
+    {   /* F1: remember what this station offered to THIS BSS.  Only an
+         * (Re)AssocReq counts; it replaces earlier evidence for the pair
+         * (a malformed one leaves UNKNOWN, never a stale answer). */
+        int sub = (fr[0] >> 4) & 0xf;
+        if ((fr[0] & 0x0c) == 0 && (sub == 0 || sub == 2))
+            rsn_sta_pmf_note(v->port, fr + 10, rsn_assoc_sta_pmf(fr, len));
     }
     printf("EXTMUX: 0x2018 %s port=0x%04x len=%zu freq=%u\n",
            ((fr[0] >> 4) & 0xf) == 11 ? "auth" :
@@ -1589,13 +1658,19 @@ static void xm_on_mgmt(void *ctx, const struct extmux_vap *v,
     mgmt_send_2018(x->ssl, v->port, fr, len, freq, width, band, 0, "ext");
 }
 
+static void xm_on_vap_del(void *ctx, uint16_t port)
+{
+    (void)ctx;
+    rsn_sta_pmf_forget_port(port);     /* F1: that BSS's station state is gone */
+}
+
 static int xm_on_delsta(void *ctx, const struct extmux_vap *v,
                         const uint8_t mac[6])
 {
     struct xm_ctx *x = ctx;
     uint8_t b[BODY_MAX];
     size_t z = put_el(b, 0x08, mac, 6);
-    rsn_sta_pmf_forget(mac);
+    rsn_sta_pmf_forget(v->port, mac);
     printf("EXTMUX: 0x201a DELSTA %02x:%02x:%02x:%02x:%02x:%02x "
            "port=0x%04x\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
            v->port);
@@ -1799,10 +1874,12 @@ static void cap_extmux_start(struct cfg *c, mbedtls_ssl_context *ssl,
         .on_direct_authz = xm_on_direct_authz,
         .on_authorized = xm_on_authorized,
         .on_mgmt = xm_on_mgmt,
+        .on_vap_del = xm_on_vap_del,
     };
     struct extmux_stats st;
 
     if (!c->ext_auth_dir || g_extmux) return;
+    rsn_sta_pmf_reset();                /* F1: a fresh relay owns no history */
     memset(&g_xmctx, 0, sizeof(g_xmctx));
     g_xmctx.ssl = ssl;
     g_xmctx.dc = dc;
@@ -1836,6 +1913,7 @@ static void cap_extmux_stop(const struct cfg *c)
     if (c->state_file) extmux_save(g_extmux, c->state_file);
     extmux_free(g_extmux);
     g_extmux = NULL;
+    rsn_sta_pmf_reset();
     printf("EXTMUX: stopped\n");
     fflush(stdout);
 }

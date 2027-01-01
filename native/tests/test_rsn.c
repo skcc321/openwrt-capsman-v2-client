@@ -681,43 +681,115 @@ static size_t assoc_with(uint8_t *fr, size_t n, uint8_t subtype_byte,
 
 static void case_sta_pmf(void)
 {
-    uint8_t fr[128], nopmf[sizeof(ie_psk_mfpc)];
-    const uint8_t sta[6] = { 2, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    uint8_t fr[160], nopmf[sizeof(ie_psk_mfpc)], bad[sizeof(ie_psk_mfpc)];
     size_t len;
 
     memcpy(nopmf, ie_psk_mfpc, sizeof(nopmf));
     nopmf[20] = 0x00;                            /* RSN caps: no MFPC */
     /* PSK station with MFPC, plain AssocReq and ReassocReq (+6 byte AP addr) */
     len = assoc_with(fr, sizeof(fr), 0x00, ie_psk_mfpc, sizeof(ie_psk_mfpc), 28);
-    assert(rsn_assoc_sta_mfpc(fr, len) == 1);
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_YES);
     len = assoc_with(fr, sizeof(fr), 0x20, ie_psk_mfpc, sizeof(ie_psk_mfpc), 34);
-    assert(rsn_assoc_sta_mfpc(fr, len) == 1);
-    /* the defect: RSN IE without MFPC, and no RSN IE at all */
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_YES);
+    /* definite negatives: RSN IE without MFPC; well-formed list, no RSN IE */
     len = assoc_with(fr, sizeof(fr), 0x00, nopmf, sizeof(nopmf), 28);
-    assert(rsn_assoc_sta_mfpc(fr, len) == 0);
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_NO);
     len = assoc_with(fr, sizeof(fr), 0x00, NULL, 0, 28);
-    assert(rsn_assoc_sta_mfpc(fr, len) == 0);
-    /* not an AssocReq (Auth), truncated, NULL */
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_NO);
+    /* unknown, never a negative: Auth frame, short frame, NULL */
     len = assoc_with(fr, sizeof(fr), 0xb0, ie_psk_mfpc, sizeof(ie_psk_mfpc), 28);
-    assert(rsn_assoc_sta_mfpc(fr, len) == -1);
-    assert(rsn_assoc_sta_mfpc(fr, 20) == -1);
-    assert(rsn_assoc_sta_mfpc(NULL, 0) == -1);
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_UNKNOWN);
+    assert(rsn_assoc_sta_pmf(fr, 20) == RSN_PMF_UNKNOWN);
+    assert(rsn_assoc_sta_pmf(NULL, 0) == RSN_PMF_UNKNOWN);
+    /* unknown: IE length overruns the frame (truncated after the header) */
+    len = assoc_with(fr, sizeof(fr), 0x00, ie_psk_mfpc, sizeof(ie_psk_mfpc), 28);
+    assert(rsn_assoc_sta_pmf(fr, len - 1) == RSN_PMF_UNKNOWN);
+    /* unknown: RSN IE too short to carry capabilities (bogus short RSN IE) */
+    memcpy(bad, ie_psk_mfpc, sizeof(bad));
+    bad[1] = 12;                                 /* IE length cut below caps */
+    len = assoc_with(fr, sizeof(fr), 0x00, bad, 2 + 12, 28);
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_UNKNOWN);
+    /* unknown: suite counts claim more than the IE holds */
+    memcpy(bad, ie_psk_mfpc, sizeof(bad));
+    bad[8] = 0xff;                               /* pairwise count */
+    len = assoc_with(fr, sizeof(fr), 0x00, bad, sizeof(bad), 28);
+    assert(rsn_assoc_sta_pmf(fr, len) == RSN_PMF_UNKNOWN);
+}
 
-    /* decision: BSS offers PMF, station decides */
-    assert(rsn_sta_wants_mfp(1, sta));           /* never seen: BSS default */
-    rsn_sta_pmf_note(sta, 0);
-    assert(!rsn_sta_wants_mfp(1, sta));          /* F1: no PMF station */
-    rsn_sta_pmf_note(sta, 1);
-    assert(rsn_sta_wants_mfp(1, sta));
-    assert(!rsn_sta_wants_mfp(0, sta));          /* BSS without PMF */
-    rsn_sta_pmf_forget(sta);
-    assert(rsn_sta_pmf_lookup(sta) == -1);
-    /* table wraps without losing the newest entry */
+/* Association scope: the record is per (BSS port, station). */
+static void case_sta_pmf_scope(void)
+{
+    const uint8_t sta[6] = { 2, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    const uint8_t other[6] = { 2, 0x11, 0x22, 0x33, 0x44, 0x56 };
+
+    rsn_sta_pmf_reset();
+    assert(rsn_sta_pmf_lookup(0x0001, sta) == RSN_PMF_UNKNOWN);  /* missing */
+    rsn_sta_pmf_note(0x0001, sta, RSN_PMF_NO);
+    assert(rsn_sta_pmf_lookup(0x0001, sta) == RSN_PMF_NO);
+    assert(rsn_sta_pmf_lookup(0x0002, sta) == RSN_PMF_UNKNOWN);  /* other BSS */
+    assert(rsn_sta_pmf_lookup(0x0001, other) == RSN_PMF_UNKNOWN);
+    /* same station on a second BSS is independent */
+    rsn_sta_pmf_note(0x0002, sta, RSN_PMF_YES);
+    assert(rsn_sta_pmf_lookup(0x0001, sta) == RSN_PMF_NO);
+    assert(rsn_sta_pmf_lookup(0x0002, sta) == RSN_PMF_YES);
+    /* DELSTA on one BSS leaves the other */
+    rsn_sta_pmf_forget(0x0001, sta);
+    assert(rsn_sta_pmf_lookup(0x0001, sta) == RSN_PMF_UNKNOWN);
+    assert(rsn_sta_pmf_lookup(0x0002, sta) == RSN_PMF_YES);
+    /* reassociation (or a malformed request) replaces older evidence */
+    rsn_sta_pmf_note(0x0002, sta, RSN_PMF_UNKNOWN);
+    assert(rsn_sta_pmf_lookup(0x0002, sta) == RSN_PMF_UNKNOWN);
+    /* VAP removal forgets that port only; reset forgets all */
+    rsn_sta_pmf_note(0x0002, sta, RSN_PMF_YES);
+    rsn_sta_pmf_note(0x0003, sta, RSN_PMF_YES);
+    rsn_sta_pmf_forget_port(0x0002);
+    assert(rsn_sta_pmf_lookup(0x0002, sta) == RSN_PMF_UNKNOWN);
+    assert(rsn_sta_pmf_lookup(0x0003, sta) == RSN_PMF_YES);
+    rsn_sta_pmf_reset();
+    assert(rsn_sta_pmf_lookup(0x0003, sta) == RSN_PMF_UNKNOWN);
+    /* eviction (table full) only ever produces UNKNOWN, never a wrong value */
     for (int i = 0; i < 200; i++) {
         uint8_t m[6] = { 2, 0, 0, 0, (uint8_t)(i >> 8), (uint8_t)i };
-        rsn_sta_pmf_note(m, i & 1);
+        rsn_sta_pmf_note(0x0001, m, i & 1);
     }
-    { uint8_t m[6] = { 2, 0, 0, 0, 0, 199 }; assert(rsn_sta_pmf_lookup(m) == 1); }
+    { uint8_t m[6] = { 2, 0, 0, 0, 0, 199 };
+      assert(rsn_sta_pmf_lookup(0x0001, m) == RSN_PMF_YES); }
+    { uint8_t m[6] = { 2, 0, 0, 0, 0, 0 };
+      assert(rsn_sta_pmf_lookup(0x0001, m) == RSN_PMF_UNKNOWN); }
+}
+
+static void case_hostapd_sta_state(void)
+{
+    assert(rsn_hostapd_sta_state("02:11:22:33:44:55\nflags=[AUTH][ASSOC][AUTHORIZED][WMM][MFP]\naid=1\n") == RSN_HAPD_MFP);
+    assert(rsn_hostapd_sta_state("02:11:22:33:44:55\nflags=[AUTH][ASSOC][WMM]\n") == RSN_HAPD_NO_MFP);
+    assert(rsn_hostapd_sta_state("02:11:22:33:44:55\nflags=[AUTH][MFP]\n") == RSN_HAPD_ABSENT);
+    assert(rsn_hostapd_sta_state("FAIL\n") == RSN_HAPD_ABSENT);
+    assert(rsn_hostapd_sta_state("") == RSN_HAPD_NA);
+    assert(rsn_hostapd_sta_state(NULL) == RSN_HAPD_NA);
+    assert(rsn_hostapd_sta_state("UNKNOWN COMMAND\n") == RSN_HAPD_NA);
+    /* a flags= inside other text is not a flags line */
+    assert(rsn_hostapd_sta_state("x\nflags=garbage here [ASSOC][MFP]\n") == RSN_HAPD_NA);
+}
+
+static void case_sta_mfp_decide(void)
+{
+    int clr;
+    const char *why;
+
+    /* BSS without PMF: nothing, ever */
+    assert(!rsn_sta_mfp_decide(0, 0, RSN_HAPD_MFP, RSN_PMF_YES, &clr, &why) && !clr);
+    /* required PMF is preserved whatever evidence says (or lacks) */
+    assert(rsn_sta_mfp_decide(1, 1, RSN_HAPD_NA, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
+    assert(rsn_sta_mfp_decide(1, 1, RSN_HAPD_NO_MFP, RSN_PMF_NO, &clr, &why) && !clr);
+    /* optional PMF: the serving hostapd wins */
+    assert(rsn_sta_mfp_decide(1, 0, RSN_HAPD_MFP, RSN_PMF_NO, &clr, &why) && !clr);
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_NO_MFP, RSN_PMF_YES, &clr, &why) && clr);
+    /* then the association-scoped AssocReq */
+    assert(rsn_sta_mfp_decide(1, 0, RSN_HAPD_NA, RSN_PMF_YES, &clr, &why) && !clr);
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_ABSENT, RSN_PMF_NO, &clr, &why) && clr);
+    /* unknown everywhere: no flag invented, no flag cleared */
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_NA, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
+    assert(!rsn_sta_mfp_decide(1, 0, RSN_HAPD_ABSENT, RSN_PMF_UNKNOWN, &clr, &why) && !clr);
 }
 
 int main(void)
@@ -741,6 +813,9 @@ int main(void)
     case_truncation();
     case_assoc_open_auth();
     case_sta_pmf();
+    case_sta_pmf_scope();
+    case_hostapd_sta_state();
+    case_sta_mfp_decide();
     puts("RSN decision (PSK/MFPC/MFPR/SAE/OWE/PSK256/EAP/FT): PASS");
     return 0;
 }

@@ -114,6 +114,8 @@ struct extmux_cb {
     /* Raw 802.11 Auth/AssocReq from hostapd -> manager 0x2018. */
     void (*on_mgmt)(void *ctx, const struct extmux_vap *v,
                     const uint8_t *fr, size_t len);
+    /* A VAP was removed from the relay (F1: drop its per-BSS station state). */
+    void (*on_vap_del)(void *ctx, uint16_t port);
     /* Session reached AUTHORIZED (after hostapd replied OK). */
     void (*on_authorized)(void *ctx, const struct extmux_vap *v,
                           const uint8_t mac[6]);

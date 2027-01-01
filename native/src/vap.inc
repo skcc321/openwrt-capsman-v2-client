@@ -57,9 +57,11 @@ static void vap_note_rsn(struct vap *vp, const uint8_t *ie, size_t il)
     vp->external_auth = 0;
     if (!ri.valid) {
         vp->mfp = 0;
+        vp->mfpr = 0;
         return;
     }
     vp->mfp = getenv("CAPAGENT_NO_MFP") ? 0 : (ri.mfpc || ri.mfpr);
+    vp->mfpr = vp->mfp && ri.mfpr;
     rsn_vap_flags(&ri, &vp->local_owe, &vp->external_auth);
 }
 

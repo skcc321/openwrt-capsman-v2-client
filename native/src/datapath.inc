@@ -48,7 +48,8 @@ struct vap {
        exchange, so 0x2019 Auth frames must go through this BSS's hostapd).
        local_owe = hostapd completes a pure-OWE BSS itself: no manager key
        install (0x201f), no Auth/EAPOL relay, no extmux record (F80). */
-    int mfp;
+    int mfp;                    /* BSS offers PMF (MFPC or MFPR) */
+    int mfpr;                   /* BSS requires PMF (MFPR) */
     int external_auth;
     int local_owe;
     /* Per-phy hostapd: the manager's start body for this VAP, kept so one

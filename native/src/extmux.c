@@ -335,6 +335,8 @@ int extmux_del_vap(struct extmux *m, uint16_t port)
     struct extmux_vap *v = extmux_vap_by_port(m, port);
     if (!v)
         return -1;
+    if (m->cb.on_vap_del)
+        m->cb.on_vap_del(m->cb.ctx, port);
     for (int i = 0; i < EXTMUX_MAX_SESS; i++)
         if (m->sess[i].used && m->sess[i].port == port) {
             m->sess[i].used = 0;

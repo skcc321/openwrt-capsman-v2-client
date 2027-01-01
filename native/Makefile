@@ -199,6 +199,15 @@ sigpipe-test: tests/test_tls_peer_reset.c $(SRCS) $(HDRS)
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_tls_peer_reset \
 	    tests/test_tls_peer_reset.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	timeout 20 $(W53_TEST_DIR)/test_tls_peer_reset
+# Offline: per-station PMF at the relay -> PTK key-install seam (F1).
+.PHONY: mfp-keyplane-test
+mfp-keyplane-test: tests/test_mfp_keyplane.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_mfp_keyplane \
+	    tests/test_mfp_keyplane.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	timeout 20 $(W53_TEST_DIR)/test_mfp_keyplane
 # Offline: --bridge NAME for untagged on-CAP VAPs (fixture sysfs tree).
 .PHONY: bridge-test
 bridge-test: tests/test_bridge_option.c $(SRCS) $(HDRS)

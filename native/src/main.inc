@@ -29,6 +29,7 @@ static void cap_reset_session(void)
     if (g_extmux) {
         extmux_free(g_extmux);
         g_extmux = NULL;
+        rsn_sta_pmf_reset();    /* F1 */
     }
     for (int r = 0; r < MAX_RADIOS; r++)
         for (int w = 0; w < 16; w++) {
