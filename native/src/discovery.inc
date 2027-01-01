@@ -179,10 +179,28 @@ static int tls_read_stop(void *ctx, unsigned char *buf, size_t len)
     return r ? r : mbedtls_net_recv(ctx, buf, len);
 }
 
+/* mbedtls_net_send() is write(2): on a TCP connection the peer has reset it
+ * raises SIGPIPE, and capagent has no SIGPIPE handler, so the whole agent
+ * (and its adopted hostapds' supervisor) died silently the first time it wrote
+ * after the manager vanished and came back.  send(MSG_NOSIGNAL) returns EPIPE
+ * instead, which becomes a normal connection error and the reconnect loop. */
+static int tls_send_nosignal(void *ctx, const unsigned char *buf, size_t len)
+{
+    int fd = ((mbedtls_net_context *)ctx)->fd;
+    if (fd < 0) return MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    ssize_t r = send(fd, buf, len, MSG_NOSIGNAL);
+    if (r >= 0) return (int)r;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    if (errno == EPIPE || errno == ECONNRESET)
+        return MBEDTLS_ERR_NET_CONN_RESET;
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
 static int tls_write_stop(void *ctx, const unsigned char *buf, size_t len)
 {
     int r = tls_io_ready(ctx, POLLOUT);
-    return r ? r : mbedtls_net_send(ctx, buf, len);
+    return r ? r : tls_send_nosignal(ctx, buf, len);
 }
 
 static int connect_tls(mbedtls_net_context *fd, mbedtls_ssl_context *ssl,
