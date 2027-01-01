@@ -492,8 +492,16 @@ static void vap_bridge_if_present(const char *ifname, unsigned vlan,
         if (g_vap_bridge && g_vap_bridge[0]) {
             char bp[96];
             snprintf(bp, sizeof(bp), VAP_SYSFS_NET "/%s/bridge", g_vap_bridge);
-            if (access(bp, F_OK) == 0) snprintf(out, outlen, "%s", g_vap_bridge);
-            else printf("vap: bridge %s not present, BSS stays unbridged\n", g_vap_bridge);
+            /* This runs on every reconcile pass: say so once per bridge name
+             * (re-armed when the bridge shows up), not once per second. */
+            static char warned[32];
+            if (access(bp, F_OK) == 0) {
+                snprintf(out, outlen, "%s", g_vap_bridge);
+                warned[0] = 0;
+            } else if (strcmp(warned, g_vap_bridge)) {
+                snprintf(warned, sizeof(warned), "%s", g_vap_bridge);
+                printf("vap: bridge %s not present, BSS stays unbridged\n", g_vap_bridge);
+            }
         }
         return;
     }

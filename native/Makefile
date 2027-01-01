@@ -72,7 +72,7 @@ w34-tests:
 	    -o $(W34_TEST_DIR)/test_netifd_status ../tests/test_netifd_status.c
 	$(QEMU) $(W34_TEST_DIR)/test_netifd_status
 
-check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test inval6017-test scoped-retire-test country-test sigpipe-test mfp-keyplane-test bridge-test txpower-test
+check: capagent-mipsel w34-tests extmux-test iw-freq-test rsn-test datachan-test chan-desc-test chan6-test createvap-restored-test hostapd-cgroup-test phy-replay-test cloexec-test m1-he20-test inval6017-test scoped-retire-test country-test sigpipe-test mfp-keyplane-test bridge-test txpower-test hostapd-sta-test
 	$(QEMU) ./capagent-mipsel --crypto-selftest
 	$(QEMU) ./capagent-mipsel --selftest-policy
 	@got=$$($(QEMU) ./capagent-mipsel --version | awk '{print $$2}'); \
@@ -208,6 +208,15 @@ mfp-keyplane-test: tests/test_mfp_keyplane.c $(SRCS) $(HDRS)
 	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_mfp_keyplane \
 	    tests/test_mfp_keyplane.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	timeout 20 $(W53_TEST_DIR)/test_mfp_keyplane
+# Offline: the real cap_hostapd_query carries hostapd's multi-line STA reply (F1).
+.PHONY: hostapd-sta-test
+hostapd-sta-test: tests/test_hostapd_sta_transport.c $(SRCS) $(HDRS)
+	mkdir -p $(W53_TEST_DIR)
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
+	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_hostapd_sta \
+	    tests/test_hostapd_sta_transport.c src/extmux.c $(HOST_MBEDTLS_LIBS)
+	timeout 20 $(W53_TEST_DIR)/test_hostapd_sta
 # Offline: --bridge NAME for untagged on-CAP VAPs (fixture sysfs tree).
 .PHONY: bridge-test
 bridge-test: tests/test_bridge_option.c tests/test_bridge_init.sh $(SRCS) $(HDRS)

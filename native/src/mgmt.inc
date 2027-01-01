@@ -1077,13 +1077,21 @@ static int class_idx_from(const uint8_t *v, size_t n)
 static int cap_hostapd_query(const struct cfg *c, const char *ifname,
                              const char *cmd, char *reply, size_t rlen,
                              pid_t peer);
+/* Replaceable for the host test; defined in phy.inc after the ownership table. */
+static pid_t kp_owned_hostapd_pid_real(const char *ifname);
+static pid_t (*g_kp_hostapd_pid)(const char *) = kp_owned_hostapd_pid_real;
 static int kp_hostapd_sta(const struct cfg *c, const char *ifname,
                           const uint8_t mac[6], char *reply, size_t rlen)
 {
     char cmd[48];
+    /* The reply is multi-line ("<mac>\nflags=[..]"): only the peer-checked
+     * path of cap_hostapd_query keeps it whole, and it also proves the answer
+     * comes from the hostapd this agent owns.  No owned pid = no evidence. */
+    pid_t pid = g_kp_hostapd_pid(ifname);
+    if (pid <= 0) return -1;
     snprintf(cmd, sizeof(cmd), "STA %02x:%02x:%02x:%02x:%02x:%02x\n",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    return cap_hostapd_query(c, ifname, cmd, reply, rlen, 0);
+    return cap_hostapd_query(c, ifname, cmd, reply, rlen, pid);
 }
 static int kp_ext_authorize(const struct cfg *c, int ifindex,
                             const uint8_t mac[6])

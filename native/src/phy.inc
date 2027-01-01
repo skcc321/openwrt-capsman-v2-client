@@ -1260,10 +1260,27 @@ static int vap_if_index_real(const char *name) { return (int)if_nametoindex(name
 static int (*g_bridge_ifindex)(const char *) = vap_if_index_real;
 static int (*g_bridge_setmaster)(int ifindex, int master) = vap_netdev_setmaster;
 
+/* PID of the hostapd that serves a CAP-owned BSS, 0 when it is not ours.  The
+ * STA query below only trusts an answer whose socket credentials carry it. */
+static pid_t kp_owned_hostapd_pid_real(const char *ifname)
+{
+    struct own_entry *e = own_by_name(ifname);
+    int pid;
+
+    if (!e || !e->used || e->owner != OWN_CAPAGENT || e->retiring ||
+        own_nd_has(ifname, NULL, 0))
+        return 0;
+    pid = own_hostapd_pid(ifname);
+    return pid > 0 ? (pid_t)pid : 0;
+}
+
 static int vap_attach_bridge(int phy, const struct own_entry *e)
 {
     char bridge[32] = "", mp[96], lnk[128];
 
+    /* Only a BSS this agent owns: never move a netifd-managed netdev. */
+    if (!e->used || e->owner != OWN_CAPAGENT || own_nd_has(e->ifname, NULL, 0))
+        return 0;
     vap_bridge_if_present(e->ifname, e->vlan, bridge, sizeof(bridge));
     if (!bridge[0]) return 0;
     int bidx = g_bridge_ifindex(bridge);

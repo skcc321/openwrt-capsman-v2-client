@@ -43,7 +43,7 @@ static struct own_entry *row(int i, const char *ifname, int port, int vlan)
 {
     struct own_entry *e = &g_own[i];
     memset(e, 0, sizeof(*e));
-    e->used = 1; e->active = 1; e->port = (uint16_t)port; e->vlan = (uint16_t)vlan;
+    e->used = 1; e->active = 1; e->owner = OWN_CAPAGENT; e->port = (uint16_t)port; e->vlan = (uint16_t)vlan;
     e->start_len = 10; e->applied_len = 10;
     snprintf(e->ifname, sizeof(e->ifname), "%s", ifname);
     return e;
@@ -130,6 +130,45 @@ int main(void)
     e = row(0, "phy0-ap1", 0x0001, 0);
     sm_calls = 0;
     assert(vap_attach_bridge(0, e) == 0 && sm_calls == 0);
+
+    /* N2: only a CAP-owned BSS that netifd does not know is ever moved */
+    g_vap_bridge = "br-lan";
+    e = row(0, "phy0-ap0", 0x0000, 0);
+    e->owner = OWN_NETIFD;
+    sm_calls = 0;
+    assert(vap_attach_bridge(0, e) == 0 && sm_calls == 0);
+    e->owner = OWN_FOREIGN;
+    assert(vap_attach_bridge(0, e) == 0 && sm_calls == 0);
+    e->owner = OWN_CAPAGENT;
+    assert(nd_parse("{\"radio0\":{\"up\":true,\"interfaces\":[{\"ifname\":\"phy0-ap0\"}]}}",
+                    &g_own_nd) == 0 && own_nd_has("phy0-ap0", NULL, 0));
+    assert(vap_attach_bridge(0, e) == 0 && sm_calls == 0);   /* netifd knows it */
+    memset(&g_own_nd, 0, sizeof(g_own_nd));
+    assert(vap_attach_bridge(0, e) == 1 && sm_calls == 1);   /* control: ours again */
+
+    /* N3: a missing --bridge is reported once, not on every reconcile pass */
+    {
+        char out[32];
+        int nl = 0;
+        fflush(stdout);
+        int so = dup(1);
+        FILE *tf = tmpfile();
+        assert(so >= 0 && tf && dup2(fileno(tf), 1) >= 0);
+        g_vap_bridge = "br-missing";
+        for (int i = 0; i < 5; i++) vap_bridge_if_present("phy0-ap0", 0, out, sizeof(out));
+        g_vap_bridge = "br-lan";                 /* present: re-arms */
+        vap_bridge_if_present("phy0-ap0", 0, out, sizeof(out));
+        g_vap_bridge = "br-missing";
+        for (int i = 0; i < 3; i++) vap_bridge_if_present("phy0-ap0", 0, out, sizeof(out));
+        fflush(stdout);
+        dup2(so, 1); close(so);
+        rewind(tf);
+        char ln[256];
+        while (fgets(ln, sizeof(ln), tf)) if (strstr(ln, "not present")) nl++;
+        fclose(tf);
+        assert(nl == 2);
+        g_vap_bridge = "br-lan";
+    }
 
     /* ---- shared hostapd caller: late attach only when bridge= is omitted ---- */
     g_vap_bridge = "br-lan";
