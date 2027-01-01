@@ -1101,41 +1101,152 @@ static void vap_pervap_prune_phy(int phy, struct own_entry **rows, int n)
     }
 }
 
-/* The manager's tx power (0x500b TLV 0x61) is a radio setting applied through
- * nl80211 once a BSS of the phy is live.  Every hostapd start resets the
- * driver default, and a start can be taken by several paths (fresh start,
- * "live hostapd already carries every row", adoption after a restart), so the
- * apply is keyed by (hostapd pid, dbm) and is called from all of them plus the
- * reconcile tick: it is idempotent and free when nothing changed.  The setter
- * is a pointer only so a host test can observe the calls. */
-static int (*g_txpower_setter)(int ifindex, int dbm) = nl_set_txpower;
+/* The manager's tx power (0x500b TLV 0x61) is a radio (wiphy) setting applied
+ * through nl80211 once a BSS of the phy is live.  A hostapd start can reset
+ * the driver default and a start can be taken by several paths (fresh start,
+ * "live hostapd already carries every row", adoption after a restart), so
+ * this is called from all of them plus the reconcile tick.
+ *
+ * Rules (F3):
+ *  - Only rows that prove, right now, that they are ours and live are used
+ *    as the target: CAP-owned and not netifd-known, a positive pid that is
+ *    a live hostapd with readable start ticks (and the journaled apply
+ *    identity, when there is one, still matches), an ifindex that is still
+ *    the netdev of that name, an AP-type netdev, on the wiphy of this phy.
+ *    Anything doubtful fails closed: no setter call.
+ *  - "Applied" is keyed to the identity of ALL such rows of the phy plus the
+ *    value (a hash of ifindex/pid/start ticks), not to the first row, so a
+ *    sibling that starts, is adopted, or is recycled behind an unchanged
+ *    first row is a new generation and is re-applied.
+ *  - Unknown policy is not an explicit "automatic": without a manager value
+ *    only a hostapd launched by this very call (start=1, as before) clears a
+ *    previous setting; the reconcile tick and adoption never touch the radio.
+ *  - A failing setter is bounded: TXP_MAX_TRIES attempts per generation with
+ *    a growing back-off, then it gives up (logged once) until the generation
+ *    or value changes, so a broken radio cannot stall the 1 Hz service loop
+ *    on a 2 s netlink wait every tick. */
+#define TXP_MAX_TRIES   3
+#define TXP_RETRY_MS    5000u   /* back-off grows: 5 s, 10 s, ... */
+#define TXP_TARGET_TRY  2       /* rows tried per attempt */
 
-static int vap_apply_phy_txpower(int phy)
+struct txp_facts {
+    int capagent;               /* owner == CAPAGENT and not netifd-known */
+    uint64_t start_ticks;       /* live /proc/<pid>/stat ticks, 0 = not alive */
+    int is_hostapd;             /* that pid is a hostapd/wpad process */
+    int cur_ifindex;            /* ifindex of the netdev of that name, 0 = gone */
+    int is_ap;                  /* that netdev is AP / AP_VLAN */
+    int wiphy;                  /* its wiphy index, -1 = unknown */
+};
+
+static void txp_probe_real(const struct own_entry *e, struct txp_facts *f)
 {
-    static struct { int pid; int dbm; } done[MAX_RADIOS];
+    memset(f, 0, sizeof(*f));
+    f->wiphy = -1;
+    f->capagent = e->owner == OWN_CAPAGENT && !own_nd_has(e->ifname, NULL, 0);
+    if (e->pid > 0) {
+        f->start_ticks = own_pid_start_ticks(e->pid);
+        f->is_hostapd = f->start_ticks && vap_proc_is_hostapd((pid_t)e->pid);
+    }
+    f->cur_ifindex = read_sysfs_int(e->ifname, "ifindex");
+    f->is_ap = f->cur_ifindex > 0 && iface_is_ap(f->cur_ifindex);
+    f->wiphy = iface_phy_index(e->ifname);
+}
+
+static int txp_row_ok(const struct own_entry *e, int phy,
+                      const struct txp_facts *f)
+{
+    if (!e->used || e->retiring || !e->active || !e->ifname[0] ||
+        (e->port >> 8) != phy || e->pid <= 0 || e->ifindex <= 0)
+        return 0;
+    if (!f->capagent || !f->start_ticks || !f->is_hostapd ||
+        f->cur_ifindex != e->ifindex || !f->is_ap ||
+        f->wiphy != real_phy(phy))
+        return 0;
+    /* the journaled apply identity, when present, must still be this process */
+    if (e->applied_to.start_ticks &&
+        (e->applied_to.pid != e->pid ||
+         e->applied_to.start_ticks != f->start_ticks))
+        return 0;
+    return 1;
+}
+
+static int (*g_txpower_setter)(int ifindex, int dbm) = nl_set_txpower;
+static void (*g_txp_probe)(const struct own_entry *, struct txp_facts *) =
+    txp_probe_real;
+static uint64_t (*g_txp_now)(void) = own_now_ms;
+
+static struct {
+    uint64_t sig;               /* identity of every live row + value */
+    int have_sig;
+    int applied;                /* this signature was applied */
+    int tries;
+    int gave_up;
+    uint64_t next_at;
+} g_txp[MAX_RADIOS];
+
+static uint64_t txp_mix(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+}
+
+/* start = this call launched a hostapd on the phy (see above).
+ * Returns 1 when a setter call was made. */
+static int vap_apply_phy_txpower(int phy, int start)
+{
+    struct own_entry *cand[OWN_MAX];
+    int ncand = 0;
+    uint64_t sig = 0x7470;      /* "tp" */
 
     if (phy < 0 || phy >= MAX_RADIOS) return 0;
     int dbm = g_phy_txpower[phy];
-    if (dbm > 40) dbm = 0;           /* implausible = no explicit setting */
+    if (dbm < 1 || dbm > 40) dbm = 0;   /* implausible = no explicit setting */
+    if (!dbm && !start) return 0;       /* unknown policy: never touch the radio */
+
     for (int i = 0; i < OWN_MAX; i++) {
         struct own_entry *e = &g_own[i];
-        if (!e->used || e->retiring || e->ifindex <= 0 || e->pid <= 0 ||
-            (e->port >> 8) != phy)
-            continue;
-        if (done[phy].pid == e->pid && done[phy].dbm == dbm &&
-            done[phy].pid)
-            return 0;
-        int tr = g_txpower_setter(e->ifindex, dbm);
-        if (tr == 0) {
-            done[phy].pid = e->pid;
-            done[phy].dbm = dbm;
-        }
-        if (dbm > 0)
-            printf("vap: phy%d tx-power %d dBm (nl80211 ret=%d)\n", phy, dbm, tr);
-        fflush(stdout);
-        return 1;
+        struct txp_facts f;
+        if (!e->used || e->retiring || (e->port >> 8) != phy) continue;
+        g_txp_probe(e, &f);
+        if (!txp_row_ok(e, phy, &f)) continue;
+        cand[ncand++] = e;
+        sig = txp_mix(sig, (uint64_t)(uint32_t)e->ifindex);
+        sig = txp_mix(sig, (uint64_t)(uint32_t)e->pid);
+        sig = txp_mix(sig, f.start_ticks);
     }
-    return 0;
+    if (!ncand) return 0;
+    sig = txp_mix(sig, (uint64_t)(unsigned)dbm);
+
+    if (!g_txp[phy].have_sig || g_txp[phy].sig != sig) {
+        g_txp[phy].sig = sig;
+        g_txp[phy].have_sig = 1;
+        g_txp[phy].applied = g_txp[phy].gave_up = 0;
+        g_txp[phy].tries = 0;
+        g_txp[phy].next_at = 0;
+    }
+    if (g_txp[phy].applied || g_txp[phy].gave_up) return 0;
+    uint64_t now = g_txp_now();
+    if (g_txp[phy].tries && now < g_txp[phy].next_at) return 0;
+
+    int tr = -ENODEV;
+    for (int k = 0; k < ncand && k < TXP_TARGET_TRY; k++) {
+        tr = g_txpower_setter(cand[k]->ifindex, dbm);
+        if (tr == 0) break;
+    }
+    g_txp[phy].tries++;
+    if (tr == 0) {
+        g_txp[phy].applied = 1;
+    } else if (g_txp[phy].tries >= TXP_MAX_TRIES) {
+        g_txp[phy].gave_up = 1;
+        printf("vap: phy%d tx-power %d dBm: giving up after %d attempts "
+               "(nl80211 ret=%d)\n", phy, dbm, g_txp[phy].tries, tr);
+    } else {
+        g_txp[phy].next_at = now + TXP_RETRY_MS * (uint64_t)g_txp[phy].tries;
+    }
+    if (dbm > 0 && (tr == 0 || g_txp[phy].tries == 1))
+        printf("vap: phy%d tx-power %d dBm (nl80211 ret=%d)\n", phy, dbm, tr);
+    fflush(stdout);
+    return 1;
 }
 
 /* F2: join one BSS to its bridge after hostapd is up.  One rule for every
@@ -1195,7 +1306,7 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
 {
     struct own_entry *rows[OWN_MAX];
     struct own_entry *chan;
-    int n = 0, master = vap_phy_master(phy, NULL), ok = 0, failed = 0, anylive = 0;
+    int n = 0, master = vap_phy_master(phy, NULL), ok = 0, failed = 0, started = 0, anylive = 0;
     int rp = real_phy(phy);
     static uint64_t last_start_ms[16];
 
@@ -1391,11 +1502,12 @@ static int vap_phy_apply_per_vap(int phy, const struct cfg *c,
         cap_vap_refresh(phy, e->port & 0xff, e->ifindex, e->ifname, e->bssid,
                         c);
         ok++;
+        started++;
         printf("vap: phy%d: %s AP-ENABLED pid=%d\n", phy, e->ifname, (int)hp);
         fflush(stdout);
     }
 
-    vap_apply_phy_txpower(phy);
+    vap_apply_phy_txpower(phy, started > 0);
     /* bridge= was deliberately omitted from every single-BSS config: a
      * bridged AP vif is EBUSY when a sibling AP is already up on mt76x2e.
      * Join the VLAN bridge only after the BSS is AP-ENABLED, and only when
@@ -1597,7 +1709,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
                     e->pid = (int)live;
                     if (!e->ifindex) e->ifindex = if_nametoindex(e->ifname);
                 }
-                vap_apply_phy_txpower(phy);   /* F3: this return skipped it */
+                vap_apply_phy_txpower(phy, 0);   /* F3: adoption/keep path */
                 vap_attach_shared_bridges(phy, c);   /* F2: adopted hostapd */
                 return (int)live;
             }
@@ -1817,7 +1929,7 @@ static int vap_phy_apply(int phy, const struct cfg *c)
         g_own_dirty = 1;
         own_save();
     }
-    vap_apply_phy_txpower(phy);
+    vap_apply_phy_txpower(phy, 1);        /* this call launched hostapd */
     /* Tagged (multi-identity) instances could not use hostapd's bridge= on
      * 5 GHz; the same is true when several logical radios share one real
      * phy.  Join each BSS to its bridge now that it is up: the VLAN bridge

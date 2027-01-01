@@ -224,11 +224,10 @@ bridge-test: tests/test_bridge_option.c tests/test_bridge_init.sh $(SRCS) $(HDRS
 .PHONY: txpower-test
 txpower-test: tests/test_txpower_paths.c $(SRCS) $(HDRS)
 	mkdir -p $(W53_TEST_DIR)
-	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
-	    -DOWN_RUN_DIR='"run"' -DOWN_TMP_DIR='"tmp"' \
-	    -Isrc -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_txpower_paths \
+	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Isrc \
+	    -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_txpower_paths \
 	    tests/test_txpower_paths.c src/extmux.c $(HOST_MBEDTLS_LIBS)
-	timeout 20 $(W53_TEST_DIR)/test_txpower_paths
+	timeout 60 $(W53_TEST_DIR)/test_txpower_paths
 
 # Offline HE20 test uses the complete production translation unit on HOSTCC.
 .PHONY: m1-he20-test

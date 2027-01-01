@@ -262,7 +262,7 @@ static void own_policy_refresh(void);
 static int  own_netifd_count(void);
 static int  own_managed_count(void);
 static int  own_any_managed(void);
-static int  vap_apply_phy_txpower(int phy);   /* phy.inc: manager tx power */
+static int  vap_apply_phy_txpower(int phy, int start);   /* phy.inc: manager tx power */
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v & 0xff; }
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }

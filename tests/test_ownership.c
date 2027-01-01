@@ -150,7 +150,7 @@ static int vap_netdev_del(int ifindex)
 static pid_t g_test_phy_pid;
 static void test_mark_applied(int phy);
 
-static int vap_apply_phy_txpower(int phy) { (void)phy; return 0; }
+static int vap_apply_phy_txpower(int phy, int start) { (void)phy; (void)start; return 0; }
 
 static int vap_phy_apply(int phy, const struct cfg *c)
 {

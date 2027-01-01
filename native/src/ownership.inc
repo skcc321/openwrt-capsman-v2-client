@@ -2167,7 +2167,7 @@ static void own_service(const struct cfg *c)
     else
         own_reconcile_soft(c);
     for (int phy = 0; phy < MAX_RADIOS; phy++)
-        vap_apply_phy_txpower(phy);   /* F3: no start path may skip it */
+        vap_apply_phy_txpower(phy, 0);   /* F3: reconcile tick, never a start */
     own_save();
 }
 
