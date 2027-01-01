@@ -233,6 +233,31 @@ int main(void)
     relay(0x0004, lo, 0, 0x0080, 0);
     expect(0x0004, 0, 0, 0);
 
+    /* VAP removal through the real relay: extmux_del_vap must reach
+     * xm_on_vap_del and drop that BSS's station evidence (wiring, not just
+     * the callback) */
+    {
+        char dir[] = "/tmp/cap-mfp-XXXXXX";
+        struct extmux_cb cb;
+        struct extmux *m;
+        assert(mkdtemp(dir));
+        memset(&cb, 0, sizeof(cb));
+        cb.ctx = &g_x;
+        cb.on_vap_del = xm_on_vap_del;
+        m = extmux_new(dir, dir, &cb);
+        assert(m && extmux_add_vap(m, 0x0001, "wlanA", lo, NULL) == 0);
+        setup_vap(1, 1, 0);
+        rsn_sta_pmf_reset();
+        relay(0x0001, lo, 0, 0x0080, 0);
+        relay(0x0002, lo, 0, 0x0080, 0);
+        assert(rsn_sta_pmf_lookup(0x0001, STA) == RSN_PMF_YES);
+        assert(extmux_del_vap(m, 0x0001) == 0);
+        assert(rsn_sta_pmf_lookup(0x0001, STA) == RSN_PMF_UNKNOWN);
+        assert(rsn_sta_pmf_lookup(0x0002, STA) == RSN_PMF_YES);
+        extmux_free(m);
+        { char cmd[64]; snprintf(cmd, sizeof(cmd), "rm -rf %s", dir); assert(system(cmd) == 0); }
+    }
+
     puts("station PMF at the relay -> key-install seam: PASS");
     return 0;
 }

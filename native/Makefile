@@ -225,6 +225,7 @@ bridge-test: tests/test_bridge_option.c tests/test_bridge_init.sh $(SRCS) $(HDRS
 txpower-test: tests/test_txpower_paths.c $(SRCS) $(HDRS)
 	mkdir -p $(W53_TEST_DIR)
 	$(HOSTCC) -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Isrc \
+	    -DVAP_SYSFS_NET='"txfix/sys"' \
 	    -I$(HOST_MBEDTLS_INC) -o $(W53_TEST_DIR)/test_txpower_paths \
 	    tests/test_txpower_paths.c src/extmux.c $(HOST_MBEDTLS_LIBS)
 	timeout 60 $(W53_TEST_DIR)/test_txpower_paths

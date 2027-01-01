@@ -5,7 +5,8 @@
  * the row eligibility rule, the per-generation bookkeeping, the back-off and
  * the callers themselves (vap_phy_apply's keep-the-live-hostapd return and
  * the own_service reconcile tick) are the production code.  A stand-in
- * "hostapd" process gives the callers a live pid. */
+ * "hostapd" process gives the callers a live pid.  The same adopted-hostapd
+ * return is also where F2's late bridge attach is checked. */
 #define _GNU_SOURCE
 #undef NDEBUG
 #include <assert.h>
@@ -32,6 +33,20 @@ static FILE *fixture_fopen(const char *path, const char *mode)
 }
 
 /* ---- fakes ---- */
+static int sm_calls, sm_if[8], sm_br[8];
+static int fake_setmaster(int ifindex, int master)
+{
+    assert(sm_calls < 8);
+    sm_if[sm_calls] = ifindex; sm_br[sm_calls] = master; sm_calls++;
+    return 0;
+}
+static int fake_bridge_index(const char *n)
+{
+    if (!strcmp(n, "phy0-ap0")) return 65;
+    if (!strcmp(n, "phy0-ap1")) return 66;
+    if (!strcmp(n, "br-lan")) return 90;
+    return 0;
+}
 static int calls, last_if, last_dbm, set_ret;
 static int fake_set(int ifindex, int dbm)
 {
@@ -288,6 +303,38 @@ static void caller_cases(void)
      * caller re-applies through the verified row only */
     fact_of("phy0-ap1")->ticks = real_ticks + 1;
     assert(vap_phy_apply(0, &cfg) == (int)hp && calls == 2);
+
+    /* -- F2 at the same adopted-hostapd caller: an untagged row joins the
+     *    --bridge bridge when hostapd's own bridge= is omitted (late mode);
+     *    default off; never without the caller -- */
+    {
+        char fx[200];
+        assert(chdir(dir) == 0);
+        assert(mkdir("txfix", 0700) == 0 && mkdir(VAP_SYSFS_NET, 0700) == 0);
+        snprintf(fx, sizeof(fx), VAP_SYSFS_NET "/br-lan");
+        assert(mkdir(fx, 0700) == 0);
+        snprintf(fx, sizeof(fx), VAP_SYSFS_NET "/br-lan/bridge");
+        { FILE *bf = (fopen)(fx, "w"); assert(bf); fclose(bf); }
+        g_bridge_ifindex = fake_bridge_index;
+        g_bridge_setmaster = fake_setmaster;
+        setenv("CAPAGENT_NO_BRIDGE", "1", 1);
+        g_vap_bridge = NULL;                     /* default off */
+        sm_calls = 0;
+        assert(vap_phy_apply(0, &cfg) == (int)hp && sm_calls == 0);
+        g_vap_bridge = "br-lan";
+        assert(vap_phy_apply(0, &cfg) == (int)hp);
+        if (sm_calls != 2 || sm_br[0] != 90 || sm_br[1] != 90 ||
+            sm_if[0] + sm_if[1] != 65 + 66) {
+            fprintf(stderr, "FAIL: adopted hostapd return did not attach the "
+                    "untagged BSSes to the bridge (calls=%d)\n", sm_calls);
+            kill(hp, SIGKILL);
+            exit(1);
+        }
+        unsetenv("CAPAGENT_NO_BRIDGE");
+        sm_calls = 0;                            /* regular mode: hostapd's bridge= */
+        assert(vap_phy_apply(0, &cfg) == (int)hp && sm_calls == 0);
+        g_vap_bridge = NULL;
+    }
 
     /* -- own_service: reconcile tick with the netifd probe unknown (soft) -- */
     setenv("CAPAGENT_NETIFD_STATUS", "/nonexistent/capagent-txpower-test", 1);
